@@ -1,0 +1,50 @@
+%% Shell / Host 持续语音流图（Shell 部分为规划）
+%% 依据：furica-host/README.md 的持续语音契约；用户确认的 Host / Shell 职责边界。
+%% Host 负责语音通道、业务状态和编排；Shell 负责物理设备、权限、AEC、重采样和真实播放。
+%% 图中统一接口不绑定 HTTP 或进程内调用；不定义新的数据对象。
+%% Core 执行目标：Host 组织任务上下文与所用模型，Core 通过统一调度器执行会话无关的任务。
+%% 所有语音模型执行统一经过 Core；本图不定义语音任务的完整请求边界。
+flowchart TB
+    user["用户开启语音"]
+
+    subgraph shell["Shell：交互与当前平台的适配"]
+        intent["提交开启语音意图"]
+        permission["包装系统权限与设备检查<br/>反馈可用状态或失败原因"]
+        prepare["准备当前平台的音频资源<br/>失败时报告 Host 并释放资源"]
+        capture["设备采集与 AEC<br/>有界缓存、重采样与格式转换"]
+        upload["通过统一接口提交<br/>16 kHz 单声道 PCM16LE"]
+        receive["接收音频与播放状态"]
+        generation{"播放代次仍有效？"}
+        clear["立即停止并清空旧代次音频"]
+        playback["当前平台真实播放<br/>转换为设备所需格式"]
+        feedback["反馈实际已播放进度<br/>不以接收完成代替播放完成"]
+        system["用户关闭、设备丢失<br/>或系统生命周期事件"]
+        cleanup["执行资源释放并报告结果"]
+    end
+
+    subgraph host["Host：统一接口与应用管理"]
+        check["检查配置、通道与业务状态<br/>协调 Shell 权限及设备准备"]
+        open["创建并管理语音通道<br/>协调开始采集"]
+        input["接收连续音频并组织语音处理上下文<br/>通过 Core 任务执行 VAD/STT 模型"]
+        normalized["接收语音处理任务回调<br/>将可路由输入交 Host Router"]
+        dialogue["由 Host Router 处理输入归属<br/>组织业务上下文与模型并提交 Core<br/>协调打断、输出与 TTS 任务"]
+        output["接收 Core 任务的音频流回调<br/>交付音频与当前播放代次"]
+        progress["接收真实播放进度<br/>按音频所属任务回传 Core 执行反馈接口"]
+        reconcile["统一决定暂停、关闭或恢复<br/>协调通道与平台资源清理"]
+    end
+
+    user --> intent --> check
+    check -->|"平台检查需求"| permission
+    permission -->|"统一结果"| check
+    check -->|"满足开启条件"| prepare
+    prepare -->|"资源就绪"| open
+    open --> capture --> upload --> input --> normalized --> dialogue --> output
+    output --> receive --> generation
+    generation -->|"是"| playback --> feedback --> progress
+    generation -->|"否"| clear
+    output -->|"播放代次变更"| clear
+    input -->|"检测用户说话，提交任务打断"| dialogue
+    system -->|"统一事件；设备不可用时本地立即止损"| reconcile
+    reconcile --> cleanup
+    cleanup -->|"清理结果"| reconcile
+    reconcile -->|"允许恢复时重新检查，不重放旧音频"| check

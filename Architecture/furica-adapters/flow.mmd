@@ -20,6 +20,6 @@ flowchart TD
     result -->|"Agent 进度、问题或终态"| events["转换为 Core 执行事件"]
     events -->|"需要回答"| answer["将 Core 的答案传回原 Agent 请求"]
     answer --> external
-    normalize --> core["交回 Core 校验并决定后续业务流程"]
+    normalize --> core["交回 Core 校验并继续当前执行任务"]
     events --> core
     result -->|"失败或取消"| cleanup["释放所持资源并报告错误或执行终态"]

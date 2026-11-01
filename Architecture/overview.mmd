@@ -1,18 +1,32 @@
-%% 模块总览图
+%% 模块总览图：现有模块与已确认的 Shell 规划
 %% Architecture/ 对应项目根目录；各 crate 的总体流程放在对应子目录。
 %% 依据：Cargo.toml; furica-core/src/lib.rs; furica-host/src/lib.rs; furica-adapters/src/lib.rs; furica-local/src/lib.rs
-%% 下钻：furica-core/flow.mmd; furica-host/flow.mmd; furica-adapters/flow.mmd; furica-local/flow.mmd
+%% Shell 规划依据：用户确认 Tauri Shell 只负责交互和平台适配，Host 统一管理并提供统一接口。
+%% Host / Core 目标架构：用户确认 Host 管理 Session 归属与上下文，Core 通过统一调度器执行会话无关的任务；尚未实现。
+%% Core 任务支持并发、取消、查看与 Steering，通过回调提供状态、阶段性信息、音频流及结果。
+%% 下钻：furica-shell/flow.mmd; furica-shell/voice-flow.mmd; furica-core/flow.mmd; furica-host/flow.mmd; furica-adapters/flow.mmd; furica-local/flow.mmd
+%% Shell 尚未实现；本图不决定进程内调用或独立 Host，也不表示当前回环 HTTP 已支持手机远程 ACP。
 flowchart TD
-    shell["Shell<br/>用户交互、结果展示与音频设备"]
-    host["furica-host<br/>对外接入、组件装配、配置与持久化"]
-    core["furica-core<br/>会话规则、对话与工具编排、能力接口"]
+    subgraph shell["furica-shell · Tauri（规划）"]
+        ui["统一页面与交互"]
+        bridge["Host 接入包装<br/>提交意图、呈现状态与结果"]
+        platform["平台适配包装<br/>macOS 当前目标；Windows / Android / iOS 后续实现"]
+        ui --> bridge
+        ui -->|"本地交互"| platform
+        bridge <-->|"统一语义的平台执行与结果反馈"| platform
+    end
+    host["furica-host<br/>统一接口、Session 归属与上下文组织<br/>模型装配、配置、生命周期与持久化"]
+    core["furica-core<br/>会话无关的完整请求任务<br/>统一并发调度与任务接口"]
     adapters["furica-adapters<br/>模型、云端语音与 ACP 协议适配"]
     local["furica-local<br/>本地语音检测与识别"]
     storage[("SQLite<br/>配置与会话数据")]
     external["外部模型、语音服务与 ACP Agent"]
 
-    shell -->|"交互"| host
-    host -->|"驱动业务"| core
+    bridge -->|"统一请求、音频输入与实际执行反馈"| host
+    host -->|"统一状态、结果、音频与平台执行需求"| bridge
+    host -->|"提交任务、已组装上下文与所用模型"| core
+    host -->|"取消任务、查看任务、Steering"| core
+    core -->|"任务回调：状态、阶段性信息、音频流与结果"| host
     host -->|"选择与装配"| adapters
     host -->|"选择与装配"| local
     host -->|"读写"| storage

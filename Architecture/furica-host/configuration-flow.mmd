@@ -1,6 +1,9 @@
-%% 配置流程
+%% 配置装配与 Core 任务调用流程
 %% 对应目录：furica-host/
-%% 依据：furica-host/src/bootstrap/mod.rs; furica-host/src/infrastructure/components/build.rs; furica-host/src/configuration/application/runtime.rs
+%% 目标架构依据：Host 组织上下文与所用模型，通过 Core 统一调度器执行完整请求并接收任务回调。
+%% 所有模型推理均使用该任务调用路径，包括 Host 内部的判断与总结请求。
+%% 配置来源沿用现有图示；本图不定义配置字段或动态判断提示词的内容与存储结构。
+%% 相关流程：flow.mmd; task-call-flow.mmd
 flowchart TD
     sqlite[("SQLite 配置")] --> load["Host 读取配置"]
     toml["TOML 配置文件"] --> load
@@ -10,8 +13,11 @@ flowchart TD
     validate --> valid{"校验通过"}
 
     valid -->|否| configError["Host 报告配置错误"]
-    valid -->|是| core["直接将参数传给 Core 执行"]
+    valid -->|是| components["Host 按配置装配模型与能力"]
+    components --> ready["向 Host 提供当前可选的模型与执行参数"]
+    ready -->|"收到执行请求时"| context["Host 组织完整请求的上下文<br/>选择模型并准备任务回调"]
+    context --> core["将完整请求提交 Core 统一调度器"]
 
-    core --> result{"执行结果"}
-    result -->|成功| success["向 Host 返回结果"]
-    result -->|失败| error["向 Host 抛出错误"]
+    core -.-> callback["Host 接收任务回调"]
+    callback -->|"状态、阶段性信息或音频流"| progress["Host 按任务用途处理或交付信息"]
+    callback -->|"最终结果与终态"| result["Host 处理任务结果<br/>完成相应业务记录或对外反馈"]

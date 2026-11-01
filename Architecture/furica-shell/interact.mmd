@@ -1,0 +1,16 @@
+flowchart TB
+    subgraph basePage["基础界面元素"]
+        setting["设置"]
+        history["历史对话"]
+        input["文本输入框"]
+        voiceSwitch["语音功能切换"]
+        muteSwitch["输出禁音切换"]
+    end
+
+    subgraph settingPage["设置界面元素"]
+        subgraph itemList["左侧设置大项列表"]
+            preferenceSetting["偏好配置"]
+            modelSetting["模型配置"]
+            personalSetting["个人数据"]
+        end
+    end
