@@ -1,16 +1,70 @@
+%% Shell 交互与模型设置流程；模型管理部分依据本次用户确认的目标设计。
+%% 文本配置采用供应商 1:n 模型，默认模型独立选择，各用途可覆盖；STT/TTS 各自独立配置。
+%% Shell 提供管理表单与选择器；配置校验、保存、运行实例及任务生命周期由 Orchestrator 负责。
+%% 本地 TTS 仅预留统一 ONNX 推理接入；本图不定义新的配置对象或接口签名。
+%% 相关流程：flow.mmd; ../furica-orchestrator/configuration-flow.mmd
 flowchart TB
     subgraph basePage["基础界面元素"]
-        setting["设置"]
-        history["历史对话"]
-        input["文本输入框"]
-        voiceSwitch["语音功能切换"]
+        setting["右上角设置入口"]
+        history["视觉中心：对话历史<br/>话题列表按需展开"]
+        more["更多：执行任务、ACP 记录<br/>问题、工具与 ACP 会话"]
+        input["底部文本输入框<br/>右侧为语音切换、回复模型与发送"]
+        replyShortcut["业务回复模型快捷选择<br/>仅更新已有 overrides.reply<br/>可恢复跟随默认，不改变其他用途"]
+        voiceSwitch["持续语音切换<br/>通道开启后显示聆听栏与窗口边缘流光<br/>切回键盘或通道关闭后恢复原草稿"]
+        inputPause["按住暂停收音<br/>松开继续同一语音段；失焦后恢复<br/>不打断回复、不关闭通道"]
         muteSwitch["输出禁音切换"]
     end
 
     subgraph settingPage["设置界面元素"]
-        subgraph itemList["左侧设置大项列表"]
-            preferenceSetting["偏好配置"]
-            modelSetting["模型配置"]
-            personalSetting["个人数据"]
+        subgraph itemList["左侧目录：只滚动定位右侧连续配置区"]
+            modelSetting["文本供应商"]
+            modelSelection["模型选择"]
+            speechSetting["语音能力"]
+            runtimeSetting["运行配置"]
         end
+        providers["供应商管理表单<br/>名称、base_url、API 协议与共享凭证<br/>同品牌可按地址或协议建立多条配置"]
+        models["所选供应商的模型管理表单<br/>维护多个模型及各自能力参数"]
+        default_model["独立的默认文本模型选择器<br/>选择供应商与其下模型"]
+        purpose_model["用途模型选择器<br/>业务回复、路由判断、澄清、总结<br/>描述判断、描述生成<br/>未覆盖的用途使用默认模型"]
+        speech["独立的 STT / TTS 配置表单<br/>各自选择云端或已实现的本地能力"]
+        vad["VAD 使用内置方案<br/>可调起止阈值、起声确认和停顿等待<br/>无需供应商、模型选择或文件路径配置"]
+        future_tts["本地 TTS：预留统一 ONNX 接入<br/>尚未实现的能力不作为可激活选项"]
     end
+
+    setting --> modelSetting
+    input --> replyShortcut
+    input --> voiceSwitch
+    voiceSwitch --> inputPause
+    replyShortcut --> orchestrator
+    modelSelection --> default_model
+    modelSelection --> purpose_model
+    speechSetting --> speech
+    runtimeSetting --> localPaths["本地路径选择<br/>工作区选择文件夹；ACP 程序、SenseVoice 模型与词表选择文件<br/>路径只读，取消保留原值；保存后应用"]
+    speech --> localPaths
+    localPaths <-->|"请求选择 / 返回绝对路径或取消"| systemPicker["Shell 平台能力：macOS NSOpenPanel<br/>系统面板单选文件或文件夹"]
+    modelSetting --> load["通过 Orchestrator 查询已保存配置与当前生效配置"]
+    load --> providers
+    providers --> models
+    load --> default_model
+    load --> purpose_model
+    load --> speech
+    load --> vad
+    models -.->|"提供可选的供应商与模型"| default_model
+    models -.->|"提供可选的供应商与模型"| purpose_model
+    speech -.-> future_tts
+    providers --> edit["提交供应商、模型或语音配置更新"]
+    models --> edit
+    speech --> edit
+    localPaths --> edit
+    vad --> edit
+    default_model --> select["提交默认或用途模型选择切换"]
+    purpose_model --> select
+    edit --> orchestrator["Orchestrator 校验引用与能力并应用、保存配置"]
+    select --> orchestrator
+    orchestrator --> result{"应用成功"}
+    result -->|"是"| refresh["显示已保存与当前生效配置<br/>刷新供应商、模型及选择器"]
+    result -->|"否"| error["显示 Orchestrator 返回的错误<br/>保留待修改内容"]
+    orchestrator -.->|"默认或用途选择切换成功后"| effect["新任务使用新选择<br/>现有任务继续使用原模型"]
+
+    classDef future fill:#f6f6f6,stroke:#999,stroke-dasharray:5 5,color:#666;
+    class future_tts future;

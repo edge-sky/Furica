@@ -1,10 +1,17 @@
-%% Host / Core 目标架构：Host 管理 Session 归属与上下文，Core 统一调度会话无关的执行任务。
+%% 配置缺失：阻止整次保存并保留草稿；按 Error.field 在对应模块或字段内提示。
+%% 供应商与云端 STT/TTS 直接填写明文 API Key；HTTP 使用 token，不读取凭证环境变量。
+%% Orchestrator / Executor 目标架构：Orchestrator 管理 Session 归属与上下文，Executor 统一调度会话无关的执行任务。
+%% 当前 macOS Shell 通过内嵌 Orchestrator 接入；其他平台与图中的完整平台能力入口仍为规划。
+%% 模型设置目标依据本次用户确认：供应商与模型管理表单、独立默认及用途模型选择器；STT/TTS 独立配置，VAD 内置。
+%% 模型选择切换由 Orchestrator 应用，仅影响后续任务；已提交任务继续使用原模型。
+%% 相关流程：interact.mmd; voice-flow.mmd; ../furica-orchestrator/configuration-flow.mmd
 flowchart TB
     user["用户"]
 
-    subgraph shell["furica-shell · Tauri（规划）"]
-        ui["统一页面与交互<br/>对话、历史、任务、语音、配置"]
-        bridge["Host 接入包装<br/>转交用户意图与执行反馈<br/>接收状态、结果与音频"]
+    subgraph shell["furica-shell · Tauri"]
+        ui["统一页面与交互<br/>对话、只读话题历史、全局执行任务<br/>ACP 执行记录、语音、配置"]
+        settings["模型设置表单<br/>供应商 1:n 文本模型管理<br/>独立默认模型与用途模型选择器<br/>STT/TTS 独立配置；VAD 内置"]
+        bridge["Orchestrator 接入包装<br/>统一输入、任务查询、取消与 Steering<br/>转交执行反馈，接收公开结果与音频"]
         dispatch["统一的平台能力入口<br/>包装能力状态、执行结果与系统事件"]
         mac["macOS 适配<br/>权限、音频设备、AEC、重采样、播放<br/>窗口、菜单、快捷键、通知与系统事件"]
         win["Windows 适配"]
@@ -12,9 +19,12 @@ flowchart TB
         ios["iOS 适配"]
 
         ui -->|"用户意图与查询"| bridge
+        ui --> settings
+        settings -->|"查询、编辑与切换模型"| bridge
+        bridge -->|"配置、当前选择与应用结果"| settings
         bridge -->|"状态与结果"| ui
         ui <-->|"本地交互与能力状态"| dispatch
-        bridge -->|"Host 决定的平台执行需求"| dispatch
+        bridge -->|"Orchestrator 决定的平台执行需求"| dispatch
         dispatch -->|"输入、实际执行结果与系统事件"| bridge
         dispatch -.-> mac
         dispatch -.-> win
@@ -22,27 +32,27 @@ flowchart TB
         dispatch -.-> ios
     end
 
-    subgraph host["furica-host · 统一管理"]
+    subgraph orchestrator["furica-orchestrator · 统一管理"]
         api["平台无关的统一接口<br/>操作、查询、通知与音频交付"]
-        management["应用管理与生命周期协调<br/>Session 归属、上下文、配置、语音与任务用例<br/>权限策略、能力选择与错误处理"]
-        assembly["能力装配<br/>模型、语音与 ACP"]
+        management["应用管理与生命周期协调<br/>Session 归属、上下文、配置、语音与任务用例<br/>按用途覆盖或默认选择模型；固定任务所用实例"]
+        assembly["能力装配<br/>供应商下的文本模型、独立 STT/TTS、内置 VAD 与 ACP"]
         storage[("配置与会话记录<br/>SQLite")]
         api <-->|"执行用例并返回结果"| management
         management --> assembly
         management <-->|"保存与查询"| storage
     end
 
-    core["furica-core<br/>会话无关的任务执行<br/>统一并发调度与任务接口"]
+    executor["furica-executor<br/>会话无关的任务执行<br/>统一并发调度与任务接口"]
     services["furica-adapters / furica-local<br/>外部服务与本地推理能力"]
 
     user <-->|"操作与呈现"| ui
     bridge -->|"统一请求、音频输入与执行反馈"| api
     api -->|"统一状态、结果、音频与平台执行需求"| bridge
-    management -->|"提交任务、已组装上下文与所用模型"| core
-    management -->|"取消任务、查看任务、Steering"| core
-    core -->|"任务回调：状态、阶段性信息、音频流与结果"| management
+    management -->|"提交任务、已组装上下文与所用模型"| executor
+    management -->|"取消任务、查看任务、Steering"| executor
+    executor -->|"任务回调：状态、阶段性信息、音频流与结果"| management
     assembly -->|"构建与管理"| services
-    services -.->|"实现 Core 能力接口"| core
+    services -.->|"实现 Executor 能力接口"| executor
 
     classDef future fill:#f6f6f6,stroke:#999,stroke-dasharray:5 5,color:#666;
     class win,android,ios future;

@@ -1,0 +1,68 @@
+%% Orchestrator 与 Executor 的任务调用流程
+%% 目标架构依据：用户确认的 Executor 任务执行、Orchestrator 职责与模型选择规则；本图不声明所有目标行为均已实现。
+%% 一次完整请求对应一个任务；Orchestrator 保留业务归属与用途，Executor 统一并发执行。
+%% 所有模型执行统一经过 Executor，包括 Router 判断、temp 总结、业务回复、澄清询问与描述维护。
+%% 已确认：Orchestrator 的请求入口包括用户输入、事件输入等；输入—执行—输出属于进入 Executor 后的执行流程。
+%% 已确认：提示词构造位于 Orchestrator 上下文组织内，按入口选择策略，接收外部信息并返回提示词内容。
+%% 提示词基础模块与现有 Router 调用已实现：prompts/ports.rs 定义 PromptStrategy，prompts/application.rs 提供 TemplateStrategy。
+%% 事件入口仅保留抽象规划，本图不展开事件定义。
+%% 已确认：Orchestrator 按用途覆盖或默认选择文本模型；STT/TTS 使用各自独立配置。
+%% 已确认：模型实例在提交任务时固定，默认或用途选择的后续切换不改变该任务内的多轮调用。
+%% 已确认：取消 isolation_scope 配置，供应商与模型来源由配置身份自动确定。
+%% 本图不定义任务对象字段、回调签名、判断标准或调度策略。
+%% 相关流程：flow.mmd; configuration-flow.mmd; ../furica-executor/flow.mmd
+flowchart TD
+    request["Orchestrator 请求入口<br/>用户输入、事件输入等"] --> context
+    subgraph context_layer["Orchestrator · 上下文组织"]
+        context["确定入口与请求用途<br/>准备本次内容及所需外部信息"] --> capability{"任务能力类型"}
+        capability -->|"文本生成"| text_context["准备历史与其他上下文材料"]
+        text_context --> prompt_select
+        subgraph prompt_module["提示词构造模块 · 策略模式"]
+            prompt_select["根据入口与请求用途<br/>选择对应策略及模板"] --> prompt_build["调用策略对应方法并传入所需信息<br/>按模板拼接提示词"]
+        end
+        prompt_build -->|"返回提示词内容"| assembled_context["将提示词与其他上下文汇合<br/>形成完整请求上下文"]
+        capability -->|"STT / TTS"| speech_context["组织音频片段或待合成文本"]
+    end
+    assembled_context --> override{"该用途是否指定模型"}
+    override -->|"是"| specific["解析 models.overrides 中的供应商与模型引用"]
+    override -->|"否"| default_model["解析 models.default 中的供应商与模型引用"]
+    specific --> source["取得对应供应商下的模型实例<br/>按自动确定的来源校验续接材料"]
+    default_model --> source
+    speech_context --> speech["取得各自独立配置的语音模型实例<br/>云端或已实现的本地能力"]
+    source --> prepare["固定本任务所用模型实例<br/>关联请求用途与业务信息，准备任务回调"]
+    speech --> prepare
+    prepare --> submit
+    selection["默认或用途模型选择发生切换"] -.->|"后续新任务读取"| context
+
+    subgraph executor_layer["Executor · 输入—执行—输出 · 会话无关的任务接口"]
+        submit["输入：任务提交接口<br/>接收完整请求、上下文、模型与回调"] --> scheduler["执行：统一调度器<br/>并发执行多个完整请求任务"]
+        cancel["取消任务接口"] --> scheduler
+        query["查看任务接口"]
+        steering["Steering 接口<br/>当前模型调用结束后用于同一任务"] --> scheduler
+        feedback["执行反馈与记录保存确认"] --> scheduler
+        scheduler --> execution["任务内多轮模型与工具调用<br/>持续使用提交时固定的模型"]
+        execution -.-> callback["输出：按任务回调<br/>执行状态、阶段性信息、音频流<br/>执行记录与最终结果"]
+    end
+
+    callback --> associate["Orchestrator 按提交时的关联识别<br/>任务用途与业务关联"]
+    associate -->|"业务或澄清任务的状态、内容与音频"| shell["向 Shell 分发对应状态、内容与音频"]
+    associate -->|"业务或澄清任务的用户可见回复结束"| response_end["Orchestrator 异步发起描述维护判断请求"]
+    response_end -.-> request
+    associate -->|"内部判断任务：判断完成"| judgment_result["Orchestrator 解析判断结果并继续路由"]
+    judgment_result -->|"需要发起后续请求时"| request
+    associate -->|"temp 总结任务：生成完成"| temp_merge["Orchestrator 合入归属 Session<br/>再组织原始诉求的执行请求"]
+    temp_merge --> request
+    associate -->|"描述维护任务：生成完成"| maintenance["Orchestrator 保存新描述并结束维护<br/>不触发用户回复结束流程"]
+    associate -->|"需要保存的执行记录"| persist["Orchestrator 保存业务记录与接收凭据"]
+    persist -->|"按对应任务确认已保存"| feedback
+
+    operation["Orchestrator 收到任务管理请求"] --> locate["根据请求定位目标任务"]
+    locate --> kind{"接口操作"}
+    kind -->|"取消任务"| cancel
+    kind -->|"查看任务"| query
+    query --> query_result["Orchestrator 接收并返回任务查询结果"]
+    kind -->|"Steering"| supplement["Orchestrator 整理补充指令"]
+    supplement --> steering
+
+    playback["Orchestrator 收到 Shell 的实际播放反馈"] --> correlate["关联音频所属的执行任务"]
+    correlate --> feedback

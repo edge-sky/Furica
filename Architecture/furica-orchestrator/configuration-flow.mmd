@@ -1,0 +1,45 @@
+%% 配置管理、能力装配与模型选择流程
+%% 对应目录：furica-orchestrator/
+%% 已确认：文本使用 models.providers、models.default、models.overrides；供应商 1:n 模型。
+%% 已确认：供应商绑定名称、base_url、API 协议与共享明文 API Key；同品牌不同地址或协议可配置为不同供应商。
+%% 已确认：默认模型独立选择；用途覆盖未指定时使用默认模型；取消 isolation_scope 配置。
+%% 已确认：STT/TTS 各自保留一个独立配置，允许云端或本地实现；VAD 固定内置。
+%% 已确认：默认或用途模型切换只影响新任务，已提交任务继续使用原模型；其他运行配置更新保留原有生命周期协调。
+%% 本地 TTS 仅预留统一 ONNX 推理接入，不表示已有可用实现；本图不新增对象字段或接口签名。
+%% 依据：本次用户确认；configuration/application/models.rs; facade/application/configuration.rs; infrastructure/components/; ../furica-local/flow.mmd
+%% 相关流程：flow.mmd; task-call-flow.mmd
+%% 本次重构：api_key / http.token 直接明文配置，不读取凭证环境变量；不迁移旧配置。
+flowchart TD
+    sqlite[("SQLite 配置")] --> load["Orchestrator 读取或接收候选配置"]
+    shell["Shell 供应商与模型管理表单<br/>独立默认模型、用途模型选择器"] --> load
+    toml["系统与判断提示词 TOML"] --> validate
+
+    load --> providers["models.providers：供应商列表<br/>名称、base_url、API 协议与共享明文 API Key"]
+    providers --> models["每个供应商维护多个文本模型<br/>模型标识与能力参数"]
+    load --> selection["models.default：独立的默认模型引用<br/>models.overrides：按用途指定模型引用"]
+    load --> speech["speech.stt / speech.tts：各自独立配置<br/>选择对应的云端或本地语音能力"]
+    load --> vad["speech.vad：内置 VAD 的起止阈值<br/>起声确认与停顿等待时间；缺省沿用当前默认值"]
+    models --> validate["校验启用能力、参数、凭证与提示词<br/>校验默认及用途引用、协议与模型能力"]
+    selection --> validate
+    speech --> validate
+    vad --> validate
+    validate --> valid{"校验通过"}
+
+    valid -->|"否"| configError["返回具体字段路径与文本提示<br/>不保存、不发布候选配置"]
+    valid -->|"是"| operation{"启动或更新类型"}
+    operation -->|"启动"| initial["装配已配置的文本与语音能力<br/>语音分段使用内置 VAD"]
+    initial --> ready["Orchestrator 持有当前可选文本模型<br/>独立 STT/TTS 实例与执行参数"]
+    operation -->|"仅更新文本模型配置"| switch["构建所选文本模型并保存、发布新配置<br/>供后续任务读取"]
+    switch --> ready
+    switch -.->|"已提交的任务"| running["继续持有原模型实例<br/>直至任务结束"]
+    operation -->|"其他运行配置更新 / 显式重载"| candidate["先构建候选能力"]
+    candidate --> replace["协调停止旧工作并保存执行记录<br/>成功后保存配置并发布新实例"]
+    replace --> ready
+
+    ready --> context["收到新请求：Orchestrator 组织上下文<br/>文本按用途覆盖或默认选择；STT/TTS 按各自配置"]
+    context --> bind["固定本任务使用的模型实例<br/>准备回调并提交 Executor 统一调度器"]
+    bind --> executor["Executor 执行完整请求任务<br/>任务内多轮调用沿用已提交的模型"]
+
+    executor -.-> callback["Orchestrator 接收任务回调"]
+    callback -->|"状态、阶段性信息或音频流"| progress["Orchestrator 按任务用途处理或交付信息"]
+    callback -->|"最终结果与终态"| result["Orchestrator 处理任务结果<br/>完成相应业务记录或对外反馈"]

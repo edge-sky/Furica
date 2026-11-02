@@ -1,35 +1,44 @@
 %% 模块总览图：现有模块与已确认的 Shell 规划
 %% Architecture/ 对应项目根目录；各 crate 的总体流程放在对应子目录。
-%% 依据：Cargo.toml; furica-core/src/lib.rs; furica-host/src/lib.rs; furica-adapters/src/lib.rs; furica-local/src/lib.rs
-%% Shell 规划依据：用户确认 Tauri Shell 只负责交互和平台适配，Host 统一管理并提供统一接口。
-%% Host / Core 目标架构：用户确认 Host 管理 Session 归属与上下文，Core 通过统一调度器执行会话无关的任务；尚未实现。
-%% Core 任务支持并发、取消、查看与 Steering，通过回调提供状态、阶段性信息、音频流及结果。
-%% 下钻：furica-shell/flow.mmd; furica-shell/voice-flow.mmd; furica-core/flow.mmd; furica-host/flow.mmd; furica-adapters/flow.mmd; furica-local/flow.mmd
-%% Shell 尚未实现；本图不决定进程内调用或独立 Host，也不表示当前回环 HTTP 已支持手机远程 ACP。
+%% 依据：Cargo.toml; furica-executor/src/lib.rs; furica-orchestrator/src/lib.rs; furica-adapters/src/lib.rs; furica-local/src/lib.rs
+%% Shell 规划依据：用户确认 Tauri Shell 只负责交互和平台适配，Orchestrator 统一管理并提供统一接口。
+%% Orchestrator / Executor 架构：Orchestrator 管理 Session 归属与上下文，Executor 通过统一调度器执行会话无关的任务。
+%% Executor 任务支持并发、取消、查看与 Steering，通过回调提供状态、阶段性信息、音频流及结果。
+%% 本次模型配置目标：供应商 1:n 文本模型，独立默认选择与用途覆盖；取消 isolation_scope 配置。
+%% STT/TTS 各自独立配置，允许云端或本地能力；VAD 内置；本地 TTS 通过统一 ONNX 接口预留接入。
+%% 默认或用途模型切换仅影响新任务，已提交任务继续使用原模型。
+%% 下钻：furica-shell/flow.mmd; furica-shell/voice-flow.mmd; furica-executor/flow.mmd; furica-orchestrator/flow.mmd; furica-adapters/flow.mmd; furica-local/flow.mmd
+%% 当前 macOS Shell 通过内嵌 Orchestrator 接入；其他平台仍为规划，本图不表示回环 HTTP 支持手机远程 ACP。
 flowchart TD
-    subgraph shell["furica-shell · Tauri（规划）"]
-        ui["统一页面与交互"]
-        bridge["Host 接入包装<br/>提交意图、呈现状态与结果"]
+    subgraph shell["furica-shell · Tauri"]
+        ui["统一页面与交互<br/>供应商与模型管理表单<br/>默认及用途模型选择器；独立 STT/TTS 设置"]
+        bridge["Orchestrator 接入包装<br/>提交意图、呈现状态与结果"]
         platform["平台适配包装<br/>macOS 当前目标；Windows / Android / iOS 后续实现"]
         ui --> bridge
         ui -->|"本地交互"| platform
         bridge <-->|"统一语义的平台执行与结果反馈"| platform
     end
-    host["furica-host<br/>统一接口、Session 归属与上下文组织<br/>模型装配、配置、生命周期与持久化"]
-    core["furica-core<br/>会话无关的完整请求任务<br/>统一并发调度与任务接口"]
+    orchestrator["furica-orchestrator<br/>统一接口、Session 归属与上下文组织<br/>供应商 1:n 模型管理、按用途覆盖或默认选择<br/>任务固定模型、能力装配与配置持久化"]
+    executor["furica-executor<br/>会话无关的完整请求任务<br/>统一并发调度与任务接口"]
     adapters["furica-adapters<br/>模型、云端语音与 ACP 协议适配"]
-    local["furica-local<br/>本地语音检测与识别"]
+    local["furica-local<br/>内置 VAD、本地 STT<br/>统一 ONNX 推理接入"]
+    local_tts["本地 TTS（预留）<br/>经统一 ONNX 接口接入"]
     storage[("SQLite<br/>配置与会话数据")]
     external["外部模型、语音服务与 ACP Agent"]
 
-    bridge -->|"统一请求、音频输入与实际执行反馈"| host
-    host -->|"统一状态、结果、音频与平台执行需求"| bridge
-    host -->|"提交任务、已组装上下文与所用模型"| core
-    host -->|"取消任务、查看任务、Steering"| core
-    core -->|"任务回调：状态、阶段性信息、音频流与结果"| host
-    host -->|"选择与装配"| adapters
-    host -->|"选择与装配"| local
-    host -->|"读写"| storage
-    adapters -.->|"实现能力接口"| core
-    local -.->|"实现语音识别接口"| core
+    bridge -->|"统一请求、音频输入与实际执行反馈"| orchestrator
+    orchestrator -->|"统一状态、结果、音频与平台执行需求"| bridge
+    orchestrator -->|"提交任务、已组装上下文与所用模型"| executor
+    orchestrator -->|"取消任务、查看任务、Steering"| executor
+    executor -->|"任务回调：状态、阶段性信息、音频流与结果"| orchestrator
+    orchestrator -->|"选择与装配"| adapters
+    orchestrator -->|"选择与装配"| local
+    orchestrator -->|"读写"| storage
+    adapters -.->|"实现能力接口"| executor
+    local -.->|"实现语音识别接口"| executor
+    local_tts -.->|"复用推理基础设施"| local
+    local_tts -.->|"后续实现 Executor TTS 接口"| executor
     adapters -->|"连接"| external
+
+    classDef future fill:#f6f6f6,stroke:#999,stroke-dasharray:5 5,color:#666;
+    class local_tts future;
