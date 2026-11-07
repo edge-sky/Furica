@@ -99,9 +99,10 @@ async fn temporary_clarification_is_summarized_into_resolved_session_before_exec
             .iter()
             .any(|(s, _, temp)| *temp && s.state == SessionState::Archived)
     );
-    let calls = model.calls.lock().unwrap();
-    assert!(calls[5].messages.iter().any(|m|matches!(m,ModelMessage::ExecutionContext(v) if v["clarified_request"].as_str().is_some_and(|s|s.contains("unexecuted")))));
-    drop(calls);
+    {
+        let calls = model.calls.lock().unwrap();
+        assert!(calls[5].messages.iter().any(|m|matches!(m,ModelMessage::ExecutionContext(v) if v["clarified_request"].as_str().is_some_and(|s|s.contains("unexecuted")))));
+    }
     orchestrator.shutdown().await.unwrap();
 }
 
@@ -179,7 +180,9 @@ async fn audio_is_recognized_as_a_executor_task_and_capture_continues_during_pla
     let mut pcm = vec![0i16; 16000];
     pcm.extend(
         wav[start..]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|s| i16::from_le_bytes([s[0], s[1]])),
     );
     pcm.extend(vec![0; 16000]);

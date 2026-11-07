@@ -8,7 +8,7 @@ use crate::{
     facade::constant_eq,
 };
 use bytes::Bytes;
-use furica_executor::playback::{PlaybackChunk, PlaybackState};
+use furica_executor::playback::PlaybackState;
 use futures_util::stream;
 use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{
@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use std::{convert::Infallible, future::Future, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
     net::TcpListener,
-    sync::{Semaphore, broadcast, mpsc, watch},
+    sync::{Semaphore, broadcast, watch},
     task::JoinSet,
 };
 use tokio_util::sync::CancellationToken;
@@ -450,7 +450,7 @@ async fn route(mut request: Request<Incoming>, access: Arc<Access>) -> Result<Ht
 
 struct AudioStream {
     id: Uuid,
-    receiver: mpsc::Receiver<PlaybackChunk>,
+    receiver: crate::infrastructure::audio::AudioReceiver,
     playback: watch::Receiver<PlaybackState>,
     cancel: CancellationToken,
     stop: CancellationToken,

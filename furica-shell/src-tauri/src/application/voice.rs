@@ -53,25 +53,41 @@ impl ShellState {
         let task = tokio::spawn(async move {
             let input = capture(&orchestrator, &audio, id, &token);
             let output = async {
-                audio.generation(playback.borrow_and_update().generation);
+                let mut generation = playback.borrow_and_update().generation;
+                audio.generation(generation);
+                let mut buffered_ms = 0_u32;
+                let mut played = std::collections::HashMap::<String, u32>::new();
                 let mut tick = tokio::time::interval(Duration::from_millis(20));
                 loop {
                     tokio::select! {
                         biased;
                         changed = playback.changed() => {
                             changed.map_err(|_| "播放状态已关闭")?;
-                            audio.generation(playback.borrow_and_update().generation);
+                            generation = playback.borrow_and_update().generation;
+                            audio.generation(generation);
+                            buffered_ms = 0;
+                            played.clear();
                         }
                         _ = tick.tick() => {
-                            while let Some((generation, position)) = audio.report()? {
-                                orchestrator.playback(id, &token, generation, position).await.map_err(orchestrator_error)?;
+                            while let Some((report_generation, position)) = audio.report()? {
+                                if report_generation == generation {
+                                    let previous = played.entry(position.item_id.clone()).or_default();
+                                    buffered_ms = buffered_ms.saturating_sub(position.played_ms.saturating_sub(*previous));
+                                    *previous = (*previous).max(position.played_ms);
+                                }
+                                orchestrator.playback(id, &token, report_generation, position).await.map_err(orchestrator_error)?;
                             }
                         }
-                        chunk = chunks.recv() => {
+                        // Leave excess audio in Orchestrator's bounded queue instead of
+                        // exhausting the native device's three-second playback buffer.
+                        chunk = chunks.recv(), if buffered_ms < 1000 => {
                             let chunk = chunk.ok_or("音频交付已关闭")?;
                             let current = playback.borrow_and_update().generation;
                             audio.generation(current);
-                            if chunk.generation == current { audio.play(&chunk)?; }
+                            if chunk.generation == current {
+                                audio.play(&chunk)?;
+                                buffered_ms += (chunk.samples.len() as u64 * 1000 / u64::from(chunk.sample_rate)) as u32;
+                            }
                         }
                     }
                 }

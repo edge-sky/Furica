@@ -30,14 +30,22 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{Mutex, broadcast, mpsc, watch},
+    sync::{Mutex, broadcast, watch},
     task::JoinHandle,
 };
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use voice_lease::VoiceLease;
 
-type Delivery = Arc<StdMutex<Option<(Uuid, mpsc::Sender<PlaybackChunk>, CancellationToken)>>>;
+type Delivery = Arc<
+    StdMutex<
+        Option<(
+            Uuid,
+            Arc<crate::infrastructure::audio::AudioQueue>,
+            CancellationToken,
+        )>,
+    >,
+>;
 
 pub struct Orchestrator {
     routing: routing::Routing,
@@ -206,11 +214,17 @@ impl Orchestrator {
         let updating = self.updating.load(Ordering::Acquire);
         let components = self.components.current();
         let playback = *self.routing.playback.borrow();
+        let primary_task_id = self
+            .primary_task()
+            .ok()
+            .flatten()
+            .and_then(|p| p.task_id.get().copied());
         json!({"updating":updating,"ready":!updating && state.ready && !self.stopped.load(Ordering::Acquire) && self.storage_healthy.load(Ordering::Acquire),
             "storage":if self.storage_healthy.load(Ordering::Acquire) {"healthy"} else {"failed"},
             "voice_available":components.voice_available(),
-            "text_available":components.model.is_some(), "acp_available":!components.agents.is_empty(),
+            "text_available":components.model.is_some() || primary_task_id.is_some(), "acp_available":!components.agents.is_empty(),
             "voice_channel_id":state.voice.as_ref().map(|v| v.id),"playback_generation":playback.generation,"playback_active":playback.active,
+            "primary_task_id":primary_task_id,
             "sample_rate":16000,"channels":1,"encoding":"pcm_s16le","max_batch_samples":3200,
             "heartbeat_interval_ms":5000,"heartbeat_timeout_ms":components.config.limits.heartbeat_timeout_ms,
             "upload_retry_limit":components.config.limits.upload_retry_limit,"upload_retry_window_ms":components.config.limits.upload_retry_window_ms})

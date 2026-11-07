@@ -2,7 +2,7 @@ use super::{OrchestratorState, VoiceLease, voice_lease::gone};
 use crate::{Error, Orchestrator, Result};
 use furica_executor::{
     audio::AudioFrame,
-    playback::{PlaybackChunk, PlaybackPosition, PlaybackState},
+    playback::{PlaybackPosition, PlaybackState},
 };
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -35,6 +35,7 @@ impl Orchestrator {
         let Some(lease) = state.voice.take() else {
             return Ok(());
         };
+        let interrupted = self.interrupt_output().await;
         lease.cancelled.cancel();
         {
             self.routing.playback.send_modify(|state| {
@@ -55,10 +56,13 @@ impl Orchestrator {
             }
         }
         if let Ok(mut delivery) = self.delivery.lock() {
+            if let Some((_, queue, _)) = delivery.as_ref() {
+                queue.close();
+            }
             *delivery = None;
         }
         self.emit(json!({"kind":"voice_closed","channel_id":lease.id,"reason":reason}));
-        Ok(())
+        interrupted
     }
     pub async fn close_voice(&self, id: Uuid, token: &str) -> Result<()> {
         self.accepting()?;
@@ -145,7 +149,7 @@ impl Orchestrator {
         id: Uuid,
         token: &str,
     ) -> Result<(
-        mpsc::Receiver<PlaybackChunk>,
+        crate::infrastructure::audio::AudioReceiver,
         watch::Receiver<PlaybackState>,
         CancellationToken,
     )> {
@@ -176,11 +180,13 @@ impl Orchestrator {
         self.accepting()?;
         let state = self.state.lock().await;
         self.authorize_voice(state.voice.as_ref().ok_or_else(gone)?, id, token)?;
-        if generation != self.routing.playback.borrow().generation {
-            return Ok(());
-        }
         let task_id = Uuid::parse_str(&position.item_id)
             .map_err(|_| Error::new(400, "invalid_playback", "invalid task audio item"))?;
+        if self.speech_progress(task_id, generation, &position).await? == Some(false)
+            || generation != self.routing.playback.borrow().generation
+        {
+            return Ok(());
+        }
         if matches!(
             self.routing.scheduler.query(task_id),
             Err(furica_executor::Error::NotFound(_))

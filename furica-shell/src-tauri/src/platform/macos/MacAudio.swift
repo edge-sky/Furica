@@ -21,6 +21,8 @@ private final class MacAudio {
     private var lastItem: String?
     private var lastIndex: UInt32 = 0
     private var submittedSamples: UInt64 = 0
+    private var timelineSamples: UInt64 = 0
+    private var scheduled: [(start: UInt64, count: UInt64, itemStart: UInt64, item: String, index: UInt32)] = []
     private var tapped = false
     private var capturePaused = false
     private var captureGeneration: UInt64 = 0
@@ -182,6 +184,8 @@ private final class MacAudio {
         queuedSeconds = 0
         lastItem = nil
         submittedSamples = 0
+        timelineSamples = 0
+        scheduled.removeAll()
         failed = false
         lock.unlock()
         for observer in observers {
@@ -232,10 +236,27 @@ private final class MacAudio {
 
     func setGeneration(_ value: UInt64) {
         queue.sync {
+            let rendered = player?.lastRenderTime.flatMap { player?.playerTime(forNodeTime: $0) }
+            let playedSamples = UInt64(max(0, rendered?.sampleTime ?? 0))
             lock.lock()
             let changed = value != generation
+            if changed {
+                // Snapshot partially played buffers before stop resets the device clock.
+                // Preserve completed reports from the old generation for reconciliation.
+                for segment in scheduled where playedSamples > segment.start {
+                    let played = segment.itemStart + min(segment.count, playedSamples - segment.start)
+                    if reports.count < 128,
+                       let report = try? JSONSerialization.data(withJSONObject: [
+                        "generation": generation, "item_id": segment.item,
+                        "content_index": segment.index, "played_ms": played * 1000 / 16000
+                       ]) { reports.append(report) }
+                }
+            }
             generation = value
-            if changed { reports.removeAll(); queuedSeconds = 0; lastItem = nil; submittedSamples = 0 }
+            if changed {
+                queuedSeconds = 0; lastItem = nil; submittedSamples = 0
+                timelineSamples = 0; scheduled.removeAll()
+            }
             lock.unlock()
             if changed { player?.stop(); player?.play() }
         }
@@ -255,6 +276,9 @@ private final class MacAudio {
             if lastItem != item || lastIndex != index {
                 lastItem = item; lastIndex = index; submittedSamples = 0
             }
+            let start = timelineSamples
+            scheduled.append((start: start, count: UInt64(count), itemStart: submittedSamples, item: item, index: index))
+            timelineSamples += UInt64(count)
             submittedSamples += UInt64(count)
             let completedMs = UInt32(min(UInt64(UInt32.max), submittedSamples * 1000 / UInt64(rate)))
             let current = epoch
@@ -268,6 +292,7 @@ private final class MacAudio {
                 guard let self else { return }
                 self.lock.lock(); defer { self.lock.unlock() }
                 guard self.running, self.epoch == current, self.generation == value else { return }
+                self.scheduled.removeAll { $0.start == start }
                 self.queuedSeconds = max(0, self.queuedSeconds - duration)
                 guard self.reports.count < 128,
                       let report = try? JSONSerialization.data(withJSONObject: [

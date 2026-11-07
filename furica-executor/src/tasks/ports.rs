@@ -43,12 +43,18 @@ pub enum TaskResult {
     Model(ModelResponse),
     Transcript(String),
     SpeechFinished,
+    /// Output was stopped independently of cancellation of the complete request.
+    SpeechInterrupted {
+        played_ms: u32,
+    },
 }
 
 #[derive(Clone, Debug)]
 pub enum TaskEvent {
     State(TaskState),
     Model(ModelEvent),
+    /// Queued steering records were saved; the next model call uses them.
+    SteeringApplied,
     /// A complete execution record. Orchestrator must save it and acknowledge its sequence.
     Record {
         sequence: u64,
@@ -62,6 +68,10 @@ pub enum TaskEvent {
 #[async_trait]
 pub trait TaskCallback: Send + Sync {
     async fn event(&self, task_id: Uuid, event: TaskEvent) -> Result<()>;
+    /// Let the caller assemble newly available context at the steering boundary.
+    async fn steering_context(&self, _task_id: Uuid) -> Result<Option<Value>> {
+        Ok(None)
+    }
 }
 
 /// Tool side effects and actual platform feedback belong to the supplied capability.

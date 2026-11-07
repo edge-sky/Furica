@@ -34,9 +34,29 @@ impl Orchestrator {
             .map_err(|_| Error::new(503, "routing_failed", "input worker failed"))?
     }
     async fn route_input(self: &Arc<Self>, text: String, source: MessageSource) -> Result<()> {
-        // Serialize attribution only. Different resolved sessions execute concurrently.
+        // Serialize primary-task admission, including attribution and publication of its marker.
         let admission = self.routing.ingress.lock().await;
         self.accepting()?;
+        if let Some(primary) = self.primary_task()? {
+            if self
+                .steer_primary_input(&primary, &text, source.clone())
+                .await?
+            {
+                return Ok(());
+            }
+            // Steering may close just before the terminal callback. Do not overlap a successor.
+            let _ = self
+                .wait_routed_task(*primary.task_id.get().unwrap(), Some(primary.owner))
+                .await;
+        }
+        if self.components.current().model_for("route").is_none() {
+            return Err(Error::new(
+                503,
+                "model_unavailable",
+                "conversation model is not configured",
+            ));
+        }
+        self.interrupt_output().await?;
         let candidates = self.database(|store| store.routing_sessions()).await?;
         let temporary = candidates
             .iter()
@@ -57,7 +77,9 @@ impl Orchestrator {
             .cloned()
             .collect::<Vec<_>>();
         if let Some(id) = temporary {
-            messages.extend(self.routed_context(id).await?.main_history(id)?);
+            messages.extend(super::events::complete_context(
+                self.routed_context(id).await?.main_history(id)?,
+            ));
         }
         messages.push(ModelMessage::ExecutionContext(
             json!({"candidates":descriptions}),
@@ -119,7 +141,7 @@ impl Orchestrator {
         let manager = self.routed_context(owner).await?;
         if !ambiguous && let Some(temp) = temporary {
             let temp_manager = self.routed_context(temp).await?;
-            let mut history = temp_manager.main_history(temp)?;
+            let mut history = super::events::complete_context(temp_manager.main_history(temp)?);
             history.push(ModelMessage::User(text.clone()));
             let summary = self.internal("summary", history).await?;
             manager.append_message(
@@ -139,8 +161,8 @@ impl Orchestrator {
             MessageState::Complete,
         )?;
         self.receive_messages(&manager).await?;
-        self.emit(json!({"kind":"transcript","user":true,"text":text,"final_chunk":true}));
-        let mut context = manager.main_history(owner)?;
+        self.accepted_user(&text).await;
+        let mut context = super::events::complete_context(manager.main_history(owner)?);
         if ambiguous {
             let mut clarification = self
                 .routing
@@ -161,41 +183,100 @@ impl Orchestrator {
         } else {
             self.components.current().instructions.clone()
         };
+        let id = self
+            .submit_model_task(
+                Some(owner),
+                if ambiguous { "clarify" } else { "reply" },
+                context,
+                instructions,
+                Some(manager),
+            )
+            .await?;
+        self.observe_primary(id, owner, ambiguous, session_guard);
         drop(admission);
+        Ok(())
+    }
+
+    async fn steer_primary_input(
+        self: &Arc<Self>,
+        primary: &Arc<super::output::AnswerOutput>,
+        text: &str,
+        source: MessageSource,
+    ) -> Result<bool> {
+        let id = *primary.task_id.get().ok_or_else(Error::conflict)?;
+        // Keep record delivery behind durable acceptance so callback records do not duplicate input.
+        let mut pending = primary.steered.lock().await;
+        match self.routing.scheduler.steer(id, text.to_owned()) {
+            Ok(()) => (),
+            Err(furica_executor::Error::State(_) | furica_executor::Error::NotFound(_)) => {
+                return Ok(false);
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let manager = self.routed_context(primary.owner).await?;
+        manager.append_message(
+            primary.owner,
+            source,
+            ModelMessage::User(text.to_owned()),
+            MessageState::Complete,
+        )?;
+        pending.push_back(text.to_owned());
+        self.receive_messages(&manager).await?;
+        self.accepted_user(text).await;
+        Ok(true)
+    }
+
+    async fn accepted_user(&self, text: &str) {
+        self.emit(json!({"kind":"transcript","user":true,"text":text,"final_chunk":true}));
+        let mut recent = self.routing.recent.lock().await;
+        recent.push_back(ModelMessage::User(text.to_owned()));
+        while recent.len() > 20 {
+            recent.pop_front();
+        }
+    }
+
+    pub(super) fn observe_primary(
+        self: &Arc<Self>,
+        id: Uuid,
+        owner: Uuid,
+        temporary: bool,
+        session_guard: tokio::sync::OwnedMutexGuard<()>,
+    ) {
         let orchestrator = self.clone();
+        let cancelled = self.components.current().cancelled.clone();
         tokio::spawn(async move {
-            let result = orchestrator
-                .model_task(
-                    Some(owner),
-                    if ambiguous { "clarify" } else { "reply" },
-                    context,
-                    instructions,
-                    Some(manager.clone()),
-                )
-                .await;
-            if let Ok(TaskResult::Model(response)) = result {
-                let mut recent = orchestrator.routing.recent.lock().await;
-                recent.push_back(ModelMessage::User(text));
-                recent.push_back(ModelMessage::Assistant(response.message));
-                while recent.len() > 20 {
-                    recent.pop_front();
+            let result = orchestrator.wait_routed_task(id, Some(owner)).await;
+            {
+                let mut primary = orchestrator.routing.primary.lock().unwrap();
+                if primary
+                    .as_ref()
+                    .is_some_and(|p| p.task_id.get() == Some(&id))
+                {
+                    *primary = None;
                 }
-                drop(recent);
-                drop(session_guard);
+            }
+            drop(session_guard);
+            if cancelled.is_cancelled() {
+                return;
+            }
+            if let Ok(TaskResult::Model(_)) = result {
                 if orchestrator
-                    .maintain_description(owner, ambiguous)
+                    .maintain_description(owner, temporary)
                     .await
                     .is_err()
                 {
                     orchestrator.emit(json!({"kind":"maintenance_failed"}));
                 }
-            } else {
+            } else if orchestrator
+                .task(id)
+                .is_ok_and(|t| t.state == furica_executor::tasks::TaskState::Failed)
+            {
                 orchestrator.emit(json!({"kind":"error","code":"reply_failed"}));
             }
         });
-        Ok(())
     }
-    async fn internal(
+
+    pub(super) async fn internal(
         self: &Arc<Self>,
         purpose: &'static str,
         messages: Vec<ModelMessage>,
@@ -236,10 +317,12 @@ impl Orchestrator {
             .find(|(s, _, _)| s.id == owner)
             .map(|(_, d, _)| d)
             .unwrap_or_default();
-        let mut messages = manager.main_history(owner)?;
+        let history = manager.main_history(owner)?;
+        let mut messages = super::events::complete_context(history.clone());
         messages.push(ModelMessage::ExecutionContext(
             json!({"current_description":current}),
         ));
+        drop(_guard);
         let decision = self
             .internal("description_judgment", messages.clone())
             .await?;
@@ -256,10 +339,16 @@ impl Orchestrator {
                 "invalid session description",
             ));
         }
+        let _guard = lock.lock().await;
+        if manager.session(owner)?.state != SessionState::Active
+            || manager.main_history(owner)? != history
+        {
+            return Ok(());
+        }
         self.database(move |store| store.describe(owner, &description, temporary))
             .await
     }
-    async fn router_prompt(&self, name: &'static str) -> Result<String> {
+    pub(super) async fn router_prompt(&self, name: &'static str) -> Result<String> {
         let directory = self.config_store.directory().to_owned();
         let components = self.components.current();
         let workspace = components.config.workspace.clone();

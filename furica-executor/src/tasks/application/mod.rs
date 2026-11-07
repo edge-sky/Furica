@@ -17,12 +17,14 @@ use uuid::Uuid;
 struct Entry {
     snapshot: watch::Sender<TaskSnapshot>,
     cancel: CancellationToken,
-    steering: Mutex<Option<VecDeque<String>>>,
+    steering: Mutex<Option<VecDeque<ModelMessage>>>,
     acknowledged: watch::Sender<u64>,
     produced: Mutex<u64>,
     tools: Option<Arc<dyn TaskTools>>,
     played: watch::Sender<u32>,
     delivered: Mutex<(u32, u64)>,
+    speech: bool,
+    output_stopped: CancellationToken,
     created: std::time::Instant,
     done: Notify,
 }
@@ -44,6 +46,7 @@ impl TaskScheduler {
         })
     }
     pub fn submit(&self, request: TaskRequest, callback: Arc<dyn TaskCallback>) -> Result<Uuid> {
+        let speech = matches!(&request, TaskRequest::Synthesize { .. });
         let (timeout, tools) = match &request {
             TaskRequest::Generate {
                 request,
@@ -91,6 +94,8 @@ impl TaskScheduler {
             tools,
             played,
             delivered: Mutex::new((0, 0)),
+            speech,
+            output_stopped: CancellationToken::new(),
             created: std::time::Instant::now(),
             done: Notify::new(),
         });
@@ -178,6 +183,16 @@ impl TaskScheduler {
         if instruction.trim().is_empty() || instruction.len() > 64 * 1024 {
             return Err(Error::Config("invalid steering instruction".into()));
         }
+        self.enqueue_steering(id, ModelMessage::User(instruction))
+    }
+    /// Orchestrator events enter as context, rather than impersonating user input.
+    pub fn steer_context(&self, id: Uuid, context: serde_json::Value) -> Result<()> {
+        if crate::text_model::json_size(&context) > 64 * 1024 {
+            return Err(Error::Config("invalid steering context".into()));
+        }
+        self.enqueue_steering(id, ModelMessage::ExecutionContext(context))
+    }
+    fn enqueue_steering(&self, id: Uuid, instruction: ModelMessage) -> Result<()> {
         let entry = self.entry(id)?;
         let mut queue = entry.steering.lock().map_err(|_| Error::Closed)?;
         if entry.snapshot.borrow().state.is_terminal() || entry.cancel.is_cancelled() {
@@ -190,6 +205,16 @@ impl TaskScheduler {
             return Err(Error::Busy("task steering"));
         }
         queue.push_back(instruction);
+        Ok(())
+    }
+    /// Stop only synthesis/output waiting. Never marks a request Cancelled or
+    /// fabricates playback progress to satisfy its completion condition.
+    pub fn interrupt_speech(&self, id: Uuid) -> Result<()> {
+        let entry = self.entry(id)?;
+        if !entry.speech {
+            return Err(Error::State("task is not speech synthesis".into()));
+        }
+        entry.output_stopped.cancel();
         Ok(())
     }
     pub fn acknowledge(&self, id: Uuid, sequence: u64) -> Result<()> {
@@ -322,29 +347,35 @@ async fn execute(
             max_text_bytes,
             ..
         } => {
-            crate::tts::synthesize_with_events(
-                model.as_ref(),
-                text,
-                sample_rate,
-                max_audio,
-                max_text_bytes,
-                entry.cancel.clone(),
-                |audio| {
-                    if let Ok(mut delivered) = entry.delivered.lock() {
-                        delivered.0 = audio.sample_rate;
-                        delivered.1 += audio.samples.len() as u64;
-                    }
-                    callback.event(id, TaskEvent::Audio(audio))
-                },
-            )
-            .await?;
-            let (rate, samples) = *entry.delivered.lock().map_err(|_| Error::Closed)?;
-            let target = (samples * 1000 / u64::from(rate)) as u32;
-            let mut played = entry.played.subscribe();
-            while *played.borrow_and_update() < target {
-                played.changed().await.map_err(|_| Error::Closed)?;
-            }
-            return Ok(TaskResult::SpeechFinished);
+            let synthesis = async {
+                crate::tts::synthesize_with_events(
+                    model.as_ref(),
+                    text,
+                    sample_rate,
+                    max_audio,
+                    max_text_bytes,
+                    entry.cancel.clone(),
+                    |audio| {
+                        if let Ok(mut delivered) = entry.delivered.lock() {
+                            delivered.0 = audio.sample_rate;
+                            delivered.1 += audio.samples.len() as u64;
+                        }
+                        callback.event(id, TaskEvent::Audio(audio))
+                    },
+                )
+                .await?;
+                let (rate, samples) = *entry.delivered.lock().map_err(|_| Error::Closed)?;
+                let target = (samples * 1000 / u64::from(rate)) as u32;
+                let mut played = entry.played.subscribe();
+                while *played.borrow_and_update() < target {
+                    played.changed().await.map_err(|_| Error::Closed)?;
+                }
+                Ok(TaskResult::SpeechFinished)
+            };
+            return tokio::select! { biased;
+                _ = entry.output_stopped.cancelled() => Ok(TaskResult::SpeechInterrupted { played_ms: *entry.played.borrow() }),
+                result = synthesis => result,
+            };
         }
         TaskRequest::Generate {
             request,
@@ -401,10 +432,17 @@ async fn execute(
             instructions
         };
         let has_steering = !instructions.is_empty();
-        for text in instructions {
-            let message = ModelMessage::User(text);
+        for message in instructions {
             record(id, message.clone(), callback, entry).await?;
             request.messages.push(message);
+        }
+        if has_steering {
+            callback.event(id, TaskEvent::SteeringApplied).await?;
+            if let Some(context) = callback.steering_context(id).await? {
+                let message = ModelMessage::ExecutionContext(context);
+                record(id, message.clone(), callback, entry).await?;
+                request.messages.push(message);
+            }
         }
         if response.finish_reason != FinishReason::ToolCalls && !has_steering {
             return Ok(TaskResult::Model(response));

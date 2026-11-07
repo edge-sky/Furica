@@ -128,6 +128,21 @@ test("concurrent task previews stay separate and code-only errors stay readable"
   assert.equal(ui.get("error").textContent, "reply_failed");
 });
 
+test("interruption freezes old text and accepts a new generation on the same primary task", async () => {
+  const ui = await page(() => null);
+  ui.emit({ kind: "transcript", task_id: "primary", generation: 1, user: false, text: "heard ", final_chunk: false });
+  ui.emit({ kind: "transcript", task_id: "primary", generation: 1, user: false, text: "prefix", final_chunk: false });
+  assert.match(ui.get("transcript").children[0].textContent, /heard prefix/);
+  ui.emit({ kind: "output_interrupted", task_id: "primary", interrupted_generation: 1, generation: 2 });
+  ui.emit({ kind: "transcript", task_id: "primary", generation: 1, user: false, text: "late text", final_chunk: false });
+  ui.emit({ kind: "transcript", task_id: "primary", generation: 1, user: false, text: "late final", final_chunk: true });
+  assert.equal(ui.get("transcript").children.length, 1);
+  assert.match(ui.get("transcript").children[0].textContent, /heard prefix/);
+  ui.emit({ kind: "transcript", task_id: "primary", generation: 3, user: false, text: "new answer", final_chunk: true });
+  assert.equal(ui.get("transcript").children.length, 2);
+  assert.match(ui.get("transcript").children[1].textContent, /new answer/);
+});
+
 function findElement(root, predicate) {
   if (predicate(root)) return root;
   for (const child of root.children ?? []) { const found = findElement(child, predicate); if (found) return found; }

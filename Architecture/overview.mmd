@@ -4,21 +4,24 @@
 %% Shell 规划依据：用户确认 Tauri Shell 只负责交互和平台适配，Orchestrator 统一管理并提供统一接口。
 %% Orchestrator / Executor 架构：Orchestrator 管理 Session 归属与上下文，Executor 通过统一调度器执行会话无关的任务。
 %% Executor 任务支持并发、取消、查看与 Steering，通过回调提供状态、阶段性信息、音频流及结果。
+%% 本次确认的目标：直接与用户交互的任务始终单活，由 Orchestrator 维护主任务标志：运行中直接 Steering，否则新建并更新标志；子任务通过内置方法创建，完成事件携结构化信息进入 Router，Router 判断忽略、Steering 或回复。
+%% 本次确认的输出打断：Shell 点击或内置 VAD 起声进入统一流程；Orchestrator 持有并先清空音频队列，再通知 Shell 中断此次回答的音频与文本输出。
+%% Orchestrator 记录未能发出的音频对应文本，供下一次上下文组装使用；通过现有 Message/ExecutionContext 保存未完整播放原文和进度；事件结构见 routing/events.rs。
 %% 本次模型配置目标：供应商 1:n 文本模型，独立默认选择与用途覆盖；取消 isolation_scope 配置。
 %% STT/TTS 各自独立配置，允许云端或本地能力；VAD 内置；本地 TTS 通过统一 ONNX 接口预留接入。
 %% 默认或用途模型切换仅影响新任务，已提交任务继续使用原模型。
-%% 下钻：furica-shell/flow.mmd; furica-shell/voice-flow.mmd; furica-executor/flow.mmd; furica-orchestrator/flow.mmd; furica-adapters/flow.mmd; furica-local/flow.mmd
+%% 下钻：furica-shell/flow.mmd; furica-shell/voice-flow.mmd; furica-executor/flow.mmd; furica-orchestrator/flow.mmd; furica-orchestrator/interruption-flow.mmd; furica-adapters/flow.mmd; furica-local/flow.mmd
 %% 当前 macOS Shell 通过内嵌 Orchestrator 接入；其他平台仍为规划，本图不表示回环 HTTP 支持手机远程 ACP。
 flowchart TD
     subgraph shell["furica-shell · Tauri"]
         ui["统一页面与交互<br/>供应商与模型管理表单<br/>默认及用途模型选择器；独立 STT/TTS 设置"]
-        bridge["Orchestrator 接入包装<br/>提交意图、呈现状态与结果"]
+        bridge["Orchestrator 接入包装<br/>提交意图、呈现状态与结果<br/>接收打断通知，中断此次回答的音频与文本输出"]
         platform["平台适配包装<br/>macOS 当前目标；Windows / Android / iOS 后续实现"]
         ui --> bridge
         ui -->|"本地交互"| platform
         bridge <-->|"统一语义的平台执行与结果反馈"| platform
     end
-    orchestrator["furica-orchestrator<br/>统一接口、Session 归属与上下文组织<br/>供应商 1:n 模型管理、按用途覆盖或默认选择<br/>任务固定模型、能力装配与配置持久化"]
+    orchestrator["furica-orchestrator<br/>统一接口、Session 归属与上下文组织<br/>直接交互任务单活：Steering 或新建<br/>持有音频输出队列，协调打断并保留未发出音频对应文本<br/>内置子任务创建方法；完成事件进入 Router<br/>供应商 1:n 模型管理、任务固定模型与配置持久化"]
     executor["furica-executor<br/>会话无关的完整请求任务<br/>统一并发调度与任务接口"]
     adapters["furica-adapters<br/>模型、云端语音与 ACP 协议适配"]
     local["furica-local<br/>内置 VAD、本地 STT<br/>统一 ONNX 推理接入"]
@@ -26,8 +29,8 @@ flowchart TD
     storage[("SQLite<br/>配置与会话数据")]
     external["外部模型、语音服务与 ACP Agent"]
 
-    bridge -->|"统一请求、音频输入与实际执行反馈"| orchestrator
-    orchestrator -->|"统一状态、结果、音频与平台执行需求"| bridge
+    bridge -->|"统一请求、音频输入、打断信号与实际执行反馈"| orchestrator
+    orchestrator -->|"统一状态、结果、音频、打断通知与平台执行需求"| bridge
     orchestrator -->|"提交任务、已组装上下文与所用模型"| executor
     orchestrator -->|"取消任务、查看任务、Steering"| executor
     executor -->|"任务回调：状态、阶段性信息、音频流与结果"| orchestrator

@@ -7,6 +7,7 @@ use furica_executor::{
     stt::Utterance,
     tasks::{TaskRequest, TaskResult},
 };
+use tokio::sync::mpsc;
 
 impl Orchestrator {
     pub async fn open_voice_input(self: &Arc<Self>, owner: String) -> Result<Value> {
@@ -46,7 +47,11 @@ impl Orchestrator {
             .await
             .map_err(|_| Error::config())??;
         let segmenter = Arc::new(StdMutex::new(segmenter));
-        let (audio_tx, audio_rx) = mpsc::channel(components.config.limits.channel_capacity);
+        let generation = self.routing.playback.borrow().generation;
+        let (audio_tx, audio_rx) = crate::infrastructure::audio::AudioQueue::new(
+            components.config.limits.channel_capacity,
+            generation,
+        );
         let (input_tx, mut input_rx) =
             mpsc::channel::<AudioFrame>(components.config.limits.channel_capacity);
         let (utterance_tx, mut utterance_rx) = mpsc::channel(8);
@@ -57,7 +62,6 @@ impl Orchestrator {
             Some((lease.id, audio_tx, cancel.clone()));
         state.voice = Some(lease);
         self.routing.playback.send_modify(|state| {
-            state.generation += 1;
             state.active = false;
         });
         let orchestrator = Arc::downgrade(self);
@@ -82,6 +86,10 @@ impl Orchestrator {
                     match boundary {
                         Boundary::Started => {
                             if let Some(orchestrator) = orchestrator.upgrade() {
+                                if orchestrator.interrupt().await.is_err() {
+                                    stop.cancel();
+                                    break;
+                                }
                                 orchestrator.emit(json!({"kind":"speech_started"}));
                             }
                         }
@@ -176,14 +184,20 @@ impl Orchestrator {
         });
         Ok(response)
     }
-    pub(super) async fn speak_task(self: &Arc<Self>, owner: Uuid, text: String) -> Result<Uuid> {
+    pub(super) async fn speak_task(
+        self: &Arc<Self>,
+        answer: Arc<super::output::AnswerOutput>,
+        text: String,
+    ) -> Result<Uuid> {
+        let state = self.state.lock().await;
+        self.usable(&state)?;
         let components = self.components.current();
         let model = components
             .tts
             .clone()
             .ok_or_else(|| Error::new(503, "voice_unavailable", "TTS is unavailable"))?;
         let limits = &components.config.limits;
-        self.submit_routed_task(
+        self.submit_routed_task_locked(
             TaskRequest::Synthesize {
                 text,
                 model,
@@ -192,9 +206,11 @@ impl Orchestrator {
                 max_text_bytes: limits.max_context_bytes,
                 timeout: Duration::from_millis(limits.inference_timeout_ms),
             },
-            Some(owner),
+            Some(answer.owner),
             "speech",
             None,
+            Some(answer),
+            Arc::new(std::sync::OnceLock::new()),
         )
         .await
     }

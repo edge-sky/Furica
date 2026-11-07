@@ -351,3 +351,54 @@ async fn unsaved_record_times_out_and_terminal_snapshots_do_not_exhaust_capacity
     assert_eq!(done(&scheduler, next).await.state, TaskState::Completed);
     assert!(scheduler.query(first).is_err());
 }
+
+#[tokio::test]
+async fn interrupted_speech_finishes_with_real_progress_without_cancelling_a_model_task() {
+    let scheduler = TaskScheduler::new(4).unwrap();
+    let (calls, mut requests) = mpsc::unbounded_channel();
+    let (events, mut received) = mpsc::unbounded_channel();
+    let callback = Arc::new(Callback {
+        scheduler: scheduler.clone(),
+        events,
+        ack: true,
+    });
+    let primary = scheduler
+        .submit(request(Arc::new(Model(calls))), callback.clone())
+        .unwrap();
+    let (_, reply) = requests.recv().await.unwrap();
+    let speech = scheduler
+        .submit(
+            TaskRequest::Synthesize {
+                text: "partly heard".into(),
+                model: Arc::new(Speech),
+                sample_rate: 16000,
+                max_audio: Duration::from_secs(1),
+                max_text_bytes: 128,
+                timeout: Duration::from_secs(3),
+            },
+            callback,
+        )
+        .unwrap();
+    while !matches!(received.recv().await, Some((id, TaskEvent::Audio(_))) if id == speech) {}
+    scheduler
+        .playback(
+            speech,
+            PlaybackPosition {
+                item_id: speech.to_string(),
+                content_index: 0,
+                played_ms: 5,
+            },
+        )
+        .await
+        .unwrap();
+    scheduler.interrupt_speech(speech).unwrap();
+    let result = done(&scheduler, speech).await;
+    assert_eq!(result.state, TaskState::Completed);
+    assert!(matches!(
+        result.result,
+        Some(TaskResult::SpeechInterrupted { played_ms: 5 })
+    ));
+    assert_eq!(scheduler.query(primary).unwrap().state, TaskState::Running);
+    reply.send(answer("still running independently")).unwrap();
+    assert_eq!(done(&scheduler, primary).await.state, TaskState::Completed);
+}

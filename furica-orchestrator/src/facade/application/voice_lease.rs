@@ -1,6 +1,6 @@
 use crate::facade::constant_eq;
+use crate::infrastructure::audio::AudioReceiver;
 use crate::{Error, Result};
-use furica_executor::playback::PlaybackChunk;
 use std::time::Duration;
 use tokio::{sync::mpsc, time::Instant};
 use tokio_util::sync::CancellationToken;
@@ -14,7 +14,7 @@ pub(super) struct VoiceLease {
     pub owner: String,
     pub last_seen: Instant,
     pub next_sequence: u64,
-    pub receiver: Option<mpsc::Receiver<PlaybackChunk>>,
+    pub receiver: Option<AudioReceiver>,
     pub cancelled: CancellationToken,
     pub input: mpsc::Sender<furica_executor::audio::AudioFrame>,
     accepted: Option<(u64, Vec<u8>)>,
@@ -24,7 +24,7 @@ pub(super) struct VoiceLease {
 impl VoiceLease {
     pub fn new(
         owner: String,
-        receiver: mpsc::Receiver<PlaybackChunk>,
+        receiver: AudioReceiver,
         input: mpsc::Sender<furica_executor::audio::AudioFrame>,
     ) -> Self {
         Self {

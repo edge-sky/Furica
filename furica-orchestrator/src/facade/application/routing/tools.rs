@@ -217,12 +217,16 @@ pub(super) struct Tools {
     sessions: SessionManager,
     session_id: Uuid,
     entries: Vec<ToolEntry>,
+    task_id: std::sync::Arc<std::sync::OnceLock<Uuid>>,
+    output: Option<std::sync::Arc<super::output::AnswerOutput>>,
 }
 impl Tools {
     pub fn new(
         orchestrator: std::sync::Weak<super::Orchestrator>,
         sessions: SessionManager,
         session_id: Uuid,
+        task_id: std::sync::Arc<std::sync::OnceLock<Uuid>>,
+        output: Option<std::sync::Arc<super::output::AnswerOutput>>,
     ) -> Self {
         let mut entries = if sessions.agents().is_empty() {
             Vec::new()
@@ -246,18 +250,29 @@ impl Tools {
             sessions,
             session_id,
             entries,
+            task_id,
+            output,
         }
     }
     pub fn definitions(&self) -> Vec<ToolDefinition> {
         let mut definitions: Vec<_> = self.entries.iter().map(|e| e.definition.clone()).collect();
-        if self.orchestrator.upgrade().is_some_and(|orchestrator| {
-            orchestrator.components.current().tts.is_some()
-                && orchestrator.delivery.lock().ok().is_some_and(|delivery| {
-                    delivery
-                        .as_ref()
-                        .is_some_and(|(_, _, cancel)| !cancel.is_cancelled())
-                })
-        }) {
+        if self.output.is_some() {
+            definitions.push(ToolDefinition {
+                name: "create_subtask".into(),
+                description: Some("Start an independent background text task with the current session context and ACP tools. Returns its task id immediately. Completion is routed later; do not claim it has completed. Subtasks cannot speak or recursively create subtasks.".into()),
+                parameters: json!({"type":"object","properties":{"prompt":{"type":"string","minLength":1,"maxLength":65536}},"required":["prompt"],"additionalProperties":false}),
+            });
+        }
+        if self.output.is_some()
+            && self.orchestrator.upgrade().is_some_and(|orchestrator| {
+                orchestrator.components.current().tts.is_some()
+                    && orchestrator.delivery.lock().ok().is_some_and(|delivery| {
+                        delivery
+                            .as_ref()
+                            .is_some_and(|(_, _, cancel)| !cancel.is_cancelled())
+                    })
+            })
+        {
             definitions.push(ToolDefinition { name: "speak".into(), description: Some("Speak text aloud asynchronously. Ordinary assistant text is display-only. Returns an accepted speech task id; synthesis and actual playback finish later.".into()), parameters: json!({"type":"object","properties":{"text":{"type":"string"}},"required":["text"],"additionalProperties":false}) });
         }
         definitions
@@ -268,8 +283,29 @@ impl furica_executor::tasks::TaskTools for Tools {
     async fn invoke(
         &self,
         call: ToolCall,
-        _cancel: CancellationToken,
+        cancel: CancellationToken,
     ) -> furica_executor::Result<Value> {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if call.name == "create_subtask" {
+            if self.output.is_none() {
+                return Err(Error::Protocol("subtask creation is unavailable".into()));
+            }
+            let prompt = call
+                .arguments
+                .get("prompt")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty() && s.len() <= 65536)
+                .ok_or_else(|| Error::Config("subtask prompt must contain 1–65536 bytes".into()))?;
+            let parent = *self.task_id.get().ok_or(Error::Closed)?;
+            let orchestrator = self.orchestrator.upgrade().ok_or(Error::Closed)?;
+            return orchestrator
+                .create_subtask(parent, self.session_id, prompt.to_owned())
+                .await
+                .map(|id| json!({"accepted":true,"task_id":id}))
+                .map_err(|e| Error::State(e.to_string()));
+        }
         if call.name == "speak" {
             let text = call
                 .arguments
@@ -278,8 +314,12 @@ impl furica_executor::tasks::TaskTools for Tools {
                 .ok_or_else(|| Error::Config("speech text required".into()))?
                 .to_owned();
             let orchestrator = self.orchestrator.upgrade().ok_or(Error::Closed)?;
+            let output = self
+                .output
+                .clone()
+                .ok_or_else(|| Error::Protocol("speech is unavailable".into()))?;
             return orchestrator
-                .speak_task(self.session_id, text)
+                .speak_task(output, text)
                 .await
                 .map(|id| json!({"accepted":true,"request_id":id}))
                 .map_err(|e| Error::State(e.to_string()));

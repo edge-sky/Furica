@@ -2,7 +2,8 @@
 %% 文本配置采用供应商 1:n 模型，默认模型独立选择，各用途可覆盖；STT/TTS 各自独立配置。
 %% Shell 提供管理表单与选择器；配置校验、保存、运行实例及任务生命周期由 Orchestrator 负责。
 %% 本地 TTS 仅预留统一 ONNX 推理接入；本图不定义新的配置对象或接口签名。
-%% 相关流程：flow.mmd; ../furica-orchestrator/configuration-flow.mmd
+%% 本次确认：点击打断和 VAD 起声进入同一流程；Orchestrator 先清空所持音频输出队列，再通知 Shell 中断此次回答的音频与文本输出。
+%% 相关流程：flow.mmd; ../furica-orchestrator/configuration-flow.mmd; ../furica-orchestrator/interruption-flow.mmd
 flowchart TB
     subgraph basePage["基础界面元素"]
         setting["右上角设置入口"]
@@ -13,6 +14,7 @@ flowchart TB
         voiceSwitch["持续语音切换<br/>通道开启后显示聆听栏与窗口边缘流光<br/>切回键盘或通道关闭后恢复原草稿"]
         inputPause["按住暂停收音<br/>松开继续同一语音段；失焦后恢复<br/>不打断回复、不关闭通道"]
         muteSwitch["输出禁音切换"]
+        interrupt["打断回复<br/>停止此次回答的音频与文本输出"]
     end
 
     subgraph settingPage["设置界面元素"]
@@ -34,6 +36,8 @@ flowchart TB
     setting --> modelSetting
     input --> replyShortcut
     input --> voiceSwitch
+    input --> interrupt
+    interrupt --> interrupt_flow["Orchestrator 统一打断流程<br/>先清音频输出队列，再通知 Shell 中断此次回答输出<br/>与 VAD 起声共用流程，详见 interruption-flow.mmd"]
     voiceSwitch --> inputPause
     replyShortcut --> orchestrator
     modelSelection --> default_model

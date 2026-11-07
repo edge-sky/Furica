@@ -89,23 +89,24 @@ async fn router_selects_isolated_contexts_without_client_session_selection() {
         })
         .await;
     }
-    let calls = model.calls.lock().unwrap();
-    let b_request = calls
-        .iter()
-        .find(|request| {
-            request.instructions.as_deref() == Some("business")
-                && request
-                    .messages
-                    .iter()
-                    .any(|m| matches!(m,ModelMessage::User(t) if t=="private topic B"))
-        })
-        .unwrap();
-    assert!(
-        !b_request
-            .messages
+    {
+        let calls = model.calls.lock().unwrap();
+        let b_request = calls
             .iter()
-            .any(|m| matches!(m,ModelMessage::User(t) if t.contains("topic A")))
-    );
-    drop(calls);
+            .find(|request| {
+                request.instructions.as_deref() == Some("business")
+                    && request
+                        .messages
+                        .iter()
+                        .any(|m| matches!(m,ModelMessage::User(t) if t=="private topic B"))
+            })
+            .unwrap();
+        assert!(
+            !b_request
+                .messages
+                .iter()
+                .any(|m| matches!(m,ModelMessage::User(t) if t.contains("topic A")))
+        );
+    }
     orchestrator.shutdown().await.unwrap();
 }

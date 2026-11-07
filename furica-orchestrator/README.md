@@ -8,6 +8,16 @@ Furica 的业务编排层，支持桌面内嵌与单用户、本机回环 HTTP �
 Steering 与持久化记录见 [Orchestrator / Executor 任务边界](../docs/orchestrator-executor-task-refactor.md)。
 Session 由 Router 内部创建与选择；客户端只提交输入，不指定或切换 Session。
 
+Orchestrator 维护唯一主任务：运行中新输入直接 Steering；否则经过 Router 归属判断后新建并更新标志。
+`GET /health` 的 `primary_task_id` 暴露当前运行任务。主任务可通过 `create_subtask(prompt)` 派发后台任务，
+完成事件保存后由 Router 判断忽略、Steering 或回复；需要响应时复用当前主任务，或在其已结束时新建。
+子任务使用 reply 的模型选择，事件判断使用 route，子任务不直接向用户输出或递归派发。
+
+`interrupt()` / `POST /interrupt` 与 VAD 起声只打断当前回答的文本和音频输出，保留主任务执行。
+音频队列由 Orchestrator 持有并先清空，再通知 Shell 清设备缓冲、丢弃旧代次输出。
+语音任务以 `SpeechInterrupted` 结束合成和播放等待；未完整播放的整段原文及实际进度
+保存到现有 Message/ExecutionContext，并用于下一轮或 Steering 上下文。旧代次反馈仅修正其原语音记录。
+
 模块名统一使用 `furica-orchestrator` / `furica-executor`；编排层入口为 `Orchestrator`，
 配置为 `OrchestratorConfig`，Shell 通过 `orchestrator_call` 调用并监听 `orchestrator-event`。
 数据库表 `host_configuration` 与数据目录锁文件 `.host.lock.sqlite3` 保留既有名称，
@@ -124,12 +134,12 @@ let prompt = strategy.build(&[("context", "调用方准备的信息")], 4096)?;
 ```
 
 Router 的路由、总结、澄清、描述维护判断和描述生成统一通过 `prompts::render_router` 选择模板并构造提示词。
-数据目录可提供 `router-prompts.toml`，使用 `route`、`summary`、`clarify`、`description_judgment`、`description` 字符串键覆盖对应模板；
+数据目录可提供 `router-prompts.toml`，使用 `route`、`summary`、`clarify`、`description_judgment`、`description`、`event` 字符串键覆盖对应模板；
 文件或键缺失时使用内置模板，文件损坏或值不合法时返回错误。每次上下文组织重新读取，编辑后无需重载配置。
 Router 模板支持与系统模板相同的 `language`、`timezone`、`workspace` 变量，文件上限 1 MiB，构造结果受 `limits.max_context_bytes` 约束。
 
 模板读取由 `infrastructure/prompts.rs` 负责；提示词构造本身不读取文件、不查询会话或调用模型。
-用户输入、候选会话、历史和工具结果继续作为消息数据交给 Executor；事件入口可由调用方提供模板及变量，事件定义留在调用方。
+用户输入、候选会话、历史和工具结果继续作为消息数据交给 Executor。子任务事件通过 ExecutionContext 传入；event 判断返回 `{"action":"ignore"}`，或带 `instruction` 的 `steer` / `reply`，不将事件伪装为用户输入。
 
 ## HTTP 交互
 
@@ -146,7 +156,7 @@ curl -H "Authorization: Bearer REPLACE_WITH_HTTP_TOKEN" -H 'Content-Type: applic
   -d '{"owner":"desktop"}' http://127.0.0.1:8765/voice
 ```
 
-文本输入先经 Router 判断归属，完成接收后返回 202，回复由 `/events` 交付。
+文本输入优先 Steering 运行中的主任务；没有主任务时经 Router 判断归属。完成接收后返回 202，回复由 `/events` 交付。
 语音流由 Orchestrator 接收和分段，每段通过 Executor STT 任务识别；识别结果经保守清理后进入同一个输入流程。
 `voice/domain.rs` 清理有明确分隔的“呃、额、嗯”等犹豫声，清理后为空或仅标点则不路由、不创建业务会话。
 独立确认“嗯”、短指令“好／不／停”、有歧义的“那个／就是／然后”和引号内原文保留。

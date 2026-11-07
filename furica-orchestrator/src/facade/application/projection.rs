@@ -9,6 +9,9 @@ pub fn task_view(id: Uuid, snapshot: &TaskSnapshot) -> Value {
     let result = match &snapshot.result {
         Some(TaskResult::Model(response)) => json!({"text": response.message.text()}),
         Some(TaskResult::Transcript(text)) => json!({"transcript": text}),
+        Some(TaskResult::SpeechInterrupted { played_ms }) => {
+            json!({"speech_interrupted":true,"played_ms":played_ms})
+        }
         _ => Value::Null,
     };
     json!({"task_id":id,"state":snapshot.state,"result":result,"error":snapshot.error})

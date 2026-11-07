@@ -1,4 +1,6 @@
 //! Orchestrator-owned routing, context assembly and task-to-business association.
+mod events;
+mod output;
 mod router;
 mod tasks;
 mod tools;
@@ -9,6 +11,11 @@ use furica_executor::tasks::TaskScheduler;
 use std::collections::{HashMap, VecDeque};
 
 pub(super) struct Routing {
+    pub primary: StdMutex<Option<Arc<output::AnswerOutput>>>,
+    pub output: StdMutex<Option<Arc<output::AnswerOutput>>>,
+    pub output_serial: Mutex<()>,
+    pub unheard_serial: Mutex<()>,
+    pub speeches: StdMutex<HashMap<Uuid, output::SpeechDelivery>>,
     pub playback: watch::Sender<PlaybackState>,
     pub speech: Arc<Mutex<()>>,
     pub scheduler: TaskScheduler,
@@ -26,6 +33,11 @@ impl Routing {
             active: false,
         });
         Ok(Self {
+            primary: StdMutex::new(None),
+            output: StdMutex::new(None),
+            output_serial: Mutex::new(()),
+            unheard_serial: Mutex::new(()),
+            speeches: StdMutex::new(HashMap::new()),
             playback,
             speech: Arc::new(Mutex::new(())),
             scheduler: TaskScheduler::new(capacity)?,

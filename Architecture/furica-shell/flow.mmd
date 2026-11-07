@@ -4,14 +4,18 @@
 %% 当前 macOS Shell 通过内嵌 Orchestrator 接入；其他平台与图中的完整平台能力入口仍为规划。
 %% 模型设置目标依据本次用户确认：供应商与模型管理表单、独立默认及用途模型选择器；STT/TTS 独立配置，VAD 内置。
 %% 模型选择切换由 Orchestrator 应用，仅影响后续任务；已提交任务继续使用原模型。
-%% 相关流程：interact.mmd; voice-flow.mmd; ../furica-orchestrator/configuration-flow.mmd
+%% 供应商预设仅初始化 Shell 中的新建草稿，名称、Base URL、协议与必要版本均可编辑；沿用现有配置结构保存。
+%% 本次确认：Orchestrator 持有音频输出队列；Shell 点击或 VAD 起声统一先清队列，再通知 Shell 中断此次回答的音频与文本输出，Shell 同步中断结果。
+%% 本次确认：直接交互任务单活；未能发出音频对应文本留给下一次上下文组装；子任务完成事件进入 Router，结构与Router 判断忽略、Steering 或回复。
+%% 相关流程：interact.mmd; voice-flow.mmd; ../furica-orchestrator/configuration-flow.mmd; ../furica-orchestrator/interruption-flow.mmd
 flowchart TB
     user["用户"]
 
     subgraph shell["furica-shell · Tauri"]
         ui["统一页面与交互<br/>对话、只读话题历史、全局执行任务<br/>ACP 执行记录、语音、配置"]
-        settings["模型设置表单<br/>供应商 1:n 文本模型管理<br/>独立默认模型与用途模型选择器<br/>STT/TTS 独立配置；VAD 内置"]
-        bridge["Orchestrator 接入包装<br/>统一输入、任务查询、取消与 Steering<br/>转交执行反馈，接收公开结果与音频"]
+        settings["模型设置表单<br/>预设或自定义供应商；1:n 文本模型管理<br/>独立默认模型与用途模型选择器<br/>STT/TTS 独立配置；VAD 内置"]
+        bridge["Orchestrator 接入包装<br/>统一输入、任务查询、取消与 Steering<br/>转交打断信号与执行反馈，接收结果、音频与打断通知"]
+        stop_output["中断此次回答的播放与文本输出<br/>清空设备播放缓冲，丢弃迟到旧输出"]
         dispatch["统一的平台能力入口<br/>包装能力状态、执行结果与系统事件"]
         mac["macOS 适配<br/>权限、音频设备、AEC、重采样、播放<br/>窗口、菜单、快捷键、通知与系统事件"]
         win["Windows 适配"]
@@ -23,6 +27,10 @@ flowchart TB
         settings -->|"查询、编辑与切换模型"| bridge
         bridge -->|"配置、当前选择与应用结果"| settings
         bridge -->|"状态与结果"| ui
+        bridge -->|"Orchestrator 已清音频队列后的打断通知"| stop_output
+        stop_output -->|"停止文本输出"| ui
+        stop_output -->|"停止播放并清设备缓冲"| dispatch
+        stop_output -->|"同步中断结果"| bridge
         ui <-->|"本地交互与能力状态"| dispatch
         bridge -->|"Orchestrator 决定的平台执行需求"| dispatch
         dispatch -->|"输入、实际执行结果与系统事件"| bridge
@@ -34,11 +42,13 @@ flowchart TB
 
     subgraph orchestrator["furica-orchestrator · 统一管理"]
         api["平台无关的统一接口<br/>操作、查询、通知与音频交付"]
-        management["应用管理与生命周期协调<br/>Session 归属、上下文、配置、语音与任务用例<br/>按用途覆盖或默认选择模型；固定任务所用实例"]
+        management["应用管理与生命周期协调<br/>Session 归属、上下文、配置、语音与任务用例<br/>直接交互任务单活；内置子任务创建与完成事件路由<br/>按用途覆盖或默认选择模型；固定任务所用实例"]
+        audio_queue["Orchestrator 持有音频输出队列<br/>统一打断先清队列，保留未发出音频对应文本"]
         assembly["能力装配<br/>供应商下的文本模型、独立 STT/TTS、内置 VAD 与 ACP"]
         storage[("配置与会话记录<br/>SQLite")]
         api <-->|"执行用例并返回结果"| management
         management --> assembly
+        management --> audio_queue
         management <-->|"保存与查询"| storage
     end
 
@@ -46,8 +56,8 @@ flowchart TB
     services["furica-adapters / furica-local<br/>外部服务与本地推理能力"]
 
     user <-->|"操作与呈现"| ui
-    bridge -->|"统一请求、音频输入与执行反馈"| api
-    api -->|"统一状态、结果、音频与平台执行需求"| bridge
+    bridge -->|"统一请求、音频输入、打断信号与执行反馈"| api
+    api -->|"统一状态、结果、音频、打断通知与平台执行需求"| bridge
     management -->|"提交任务、已组装上下文与所用模型"| executor
     management -->|"取消任务、查看任务、Steering"| executor
     executor -->|"任务回调：状态、阶段性信息、音频流与结果"| management

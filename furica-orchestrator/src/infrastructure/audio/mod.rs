@@ -1,6 +1,9 @@
 //! Bounded PCM segmentation for the Orchestrator audio ingress.
+mod output;
 use furica_executor::{Error, Result};
 use furica_local::vad::{FRAME_SAMPLES, SileroVad, VadConfig, VadEvent};
+pub(crate) use output::AudioQueue;
+pub use output::AudioReceiver;
 use std::collections::VecDeque;
 
 pub(crate) enum Boundary {

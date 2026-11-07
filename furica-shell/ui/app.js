@@ -10,6 +10,7 @@ let pauseHeld = false, paused = false, pausePointer = null;
 let pauseRequest = Promise.resolve();
 let pauseRevision = 0;
 const transcripts = new Map();
+let outputGeneration = 0;
 const fail = (error) => { $("error").textContent = String(error); $("error").hidden = false; };
 const clearError = () => { $("error").hidden = true; };
 
@@ -81,6 +82,7 @@ async function refresh() {
       refreshAgain = false;
       const revision = pauseRevision;
       health = await call("health");
+      outputGeneration = Math.max(outputGeneration, health.playback_generation || 0);
       if (revision === pauseRevision) paused = Boolean(health.voice_input_paused);
       $("health").textContent = health.updating ? "正在应用配置…" : `${health.ready ? "就绪" : "未就绪"} · 存储 ${health.storage || "未知"}`;
       controls();
@@ -170,11 +172,15 @@ $("steering-input").oninput = controls;
 initTasks(action); initConfiguration(action, showSettings);
 
 function transcript(payload) {
-  const key = payload.user ? "user" : payload.task_id;
+  if (!payload.user && (payload.generation ?? 0) < outputGeneration) return;
+  if (!payload.user) outputGeneration = Math.max(outputGeneration, payload.generation || 0);
+  const key = payload.user ? "user" : payload.task_id && `${payload.task_id}:${payload.generation ?? 0}`;
   if (!key) return;
   // These are Orchestrator transcript records, bounded to recent previews; full results
   // remain available through task/history queries after event loss or resync.
-  transcripts.set(key, payload);
+  const previous = transcripts.get(key);
+  transcripts.set(key, previous && !payload.final_chunk
+    ? { ...payload, text: previous.text + payload.text } : payload);
   while (transcripts.size > 20) transcripts.delete(transcripts.keys().next().value);
   $("transcript").replaceChildren();
   for (const record of transcripts.values()) {
@@ -187,6 +193,7 @@ function transcript(payload) {
 (async () => {
   await listen("shell-error", fail);
   await listen("orchestrator-event", (payload) => {
+    if (payload.kind === "output_interrupted") outputGeneration = Math.max(outputGeneration, payload.generation || 0);
     if (payload.kind === "transcript") transcript(payload);
     if (payload.kind === "configuration_changed" && payload.applied) { transcripts.clear(); $("transcript").replaceChildren(); }
     if (payload.kind === "error") fail([payload.code, payload.message].filter(Boolean).join(": ") || "操作失败");
