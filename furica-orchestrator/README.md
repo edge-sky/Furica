@@ -54,11 +54,22 @@ Ctrl-C / SIGTERM 会停止接入、释放语音、等待 Executor/ACP 清理并�
 配置、提示词、凭证或实例构建失败不影响旧任务。停止旧任务后发生清理或持久化失败时，
 Orchestrator 保持未就绪，不发布候选实例；排除故障后再次 PUT 或 reload 可重建运行状态。
 更新由 Orchestrator 持有的工作任务完成，HTTP 调用方断开不会放弃已经开始的切换。
-配置表 `host_configuration(key, value)` 按字段存储：key 使用点分路径（如 `models.providers`），
-value 使用 JSON 编码，数组作为一个值保存。读取缺失字段时使用代码中已有的默认值，
-读取操作不将默认值写回数据库；非法值或缺失必要字段仍报配置错误。
-整份配置保存采用事务替换，因此切换协议不会遗留旧协议字段。
-数据库版本为 4，只支持新建空数据库或打开版本 4。本次重构仅接受当前结构，不迁移旧单模型或环境变量引用配置。
+配置使用 SQLite 结构化表，SQL 列直接映射现有 `OrchestratorConfig`，正常读写不经过 JSON：
+
+| 表 | 内容 |
+| --- | --- |
+| `host_configuration` | 单行 HTTP、工作区和运行限制，数值使用 INTEGER |
+| `configuration_origins` | 按 `position` 排序的 HTTP Origin 列表 |
+| `configuration_providers` / `configuration_models` | 供应商与模型，分别保留列表顺序；模型能力使用 0/1 INTEGER |
+| `configuration_model_selections` | 默认模型（`purpose='default'`）及用途覆盖，外键引用供应商下的模型 |
+| `configuration_speech` / `configuration_stt` / `configuration_tts` | 可选语音配置、REAL 类型的 VAD 阈值及对应供应商字段 |
+| `configuration_acp` / `configuration_acp_args` | 可选 ACP 配置及按 `position` 排序的启动参数 |
+
+配置表使用 STRICT 类型约束；默认值与现有配置类型一致，省略可选模块时不保存对应行。
+读取在同一事务快照中组装并校验配置，不改写数据库；整份保存采用事务替换，切换协议或关闭模块不会遗留旧字段。
+数据库版本为 5。首次打开版本 4 时，在一个事务内解码原配置、校验、拆表并升级版本；
+JSON 仅用于这一次迁移。迁移失败回滚表结构、数据和版本，会话与任务表保持原样。
+版本 4 仍只接受当前模型目录与明文凭证结构，不兼容更早的单模型或环境变量引用配置；其他数据库版本拒绝打开。
 直接修改数据库只改变保存配置，不会立即更新运行实例；显式 reload 才应用。
 模型、STT/TTS、ACP、提示词以及相关运行限制支持整体重建。
 以下启动参数变化返回 HTTP 409、`restart_required` 错误码和具体字段说明，并拒绝整次 PUT（不保存、也不部分应用）：

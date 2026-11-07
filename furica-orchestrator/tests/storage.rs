@@ -20,7 +20,7 @@ fn sqlite_initialization_commit_and_rollback_are_explicit() {
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))
             .unwrap(),
-        4
+        5
     );
     assert_eq!(
         ConfigStore::open(&path, Some(&c)).err().unwrap().code,
@@ -40,7 +40,7 @@ fn sqlite_initialization_commit_and_rollback_are_explicit() {
     db.execute_batch("CREATE TRIGGER fail_save BEFORE INSERT ON host_configuration BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap();
     assert!(store.save(&original).is_err());
     assert_eq!(store.read().unwrap().limits.inference_timeout_ms, 42_000);
-    db.execute_batch("PRAGMA user_version=5;").unwrap();
+    db.execute_batch("PRAGMA user_version=6;").unwrap();
     assert_eq!(
         ConfigStore::open(&path, None).err().unwrap().code,
         "unsupported_database"
@@ -70,40 +70,25 @@ fn legacy_database_prompt_is_retired_without_losing_other_configuration() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.sqlite");
     let original = config(dir.path());
-    let (store, _) = ConfigStore::open(&path, Some(&original)).unwrap();
-    let db = rusqlite::Connection::open(&path).unwrap();
+    let db = v4_configuration(&path, &original);
     db.execute(
         "INSERT INTO host_configuration(key,value) VALUES('instructions',?1)",
         ["\"old database prompt\""],
     )
     .unwrap();
-    assert!(
-        serde_json::to_value(store.read().unwrap())
-            .unwrap()
-            .get("instructions")
-            .is_none()
-    );
-    let (_, restored) = ConfigStore::open(&path, None).unwrap();
+    let (store, restored) = ConfigStore::open(&path, None).unwrap();
     assert_eq!(restored.workspace, original.workspace);
     assert_eq!(
         db.query_row(
-            "SELECT value FROM host_configuration WHERE key='instructions'",
-            [],
-            |r| r.get::<_, String>(0)
-        )
-        .unwrap(),
-        "\"old database prompt\""
-    );
-    store.save(&restored).unwrap();
-    assert_eq!(
-        db.query_row(
-            "SELECT count(*) FROM host_configuration WHERE key='instructions'",
+            "SELECT count(*) FROM pragma_table_info('host_configuration') WHERE name IN ('key','value','instructions')",
             [],
             |r| r.get::<_, u32>(0)
         )
         .unwrap(),
         0
     );
+    store.save(&restored).unwrap();
+    assert_eq!(store.read().unwrap().workspace, original.workspace);
     let mut obsolete = serde_json::to_value(original).unwrap();
     obsolete["instructions"] = json!("old database prompt");
     assert!(
@@ -113,7 +98,7 @@ fn legacy_database_prompt_is_retired_without_losing_other_configuration() {
 }
 
 #[test]
-fn retired_runtime_limits_are_ignored_on_saved_reads_without_mutating_configuration() {
+fn migration_ignores_retired_limits_and_rejects_unknown_fields_without_mutation() {
     for legacy_without_model in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.sqlite");
@@ -121,8 +106,7 @@ fn retired_runtime_limits_are_ignored_on_saved_reads_without_mutating_configurat
         if legacy_without_model {
             original.models = Default::default();
         }
-        let (store, _) = ConfigStore::open(&path, Some(&original)).unwrap();
-        let db = rusqlite::Connection::open(&path).unwrap();
+        let db = v4_configuration(&path, &original);
         if legacy_without_model {
             db.execute(
                 "DELETE FROM host_configuration WHERE key LIKE 'models.%'",
@@ -141,23 +125,7 @@ fn retired_runtime_limits_are_ignored_on_saved_reads_without_mutating_configurat
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .unwrap()
         };
-        let before = snapshot();
-        let (_, reopened) = ConfigStore::open(&path, None).unwrap();
-        assert_eq!(
-            serde_json::to_value(&reopened).unwrap(),
-            serde_json::to_value(&original).unwrap()
-        );
-        assert_eq!(
-            serde_json::to_value(store.read().unwrap()).unwrap(),
-            serde_json::to_value(&original).unwrap()
-        );
-        assert_eq!(
-            snapshot(),
-            before,
-            "reading old fields must not rewrite the saved configuration"
-        );
-        // Compatibility is limited to saved reads: new writes still reject retired
-        // fields, and an unrelated unknown saved field must not be silently ignored.
+        // Compatibility is limited to migration; public input stays strict.
         let mut invalid = serde_json::to_value(&original).unwrap();
         invalid["limits"]["idle_timeout_ms"] = json!(54321);
         assert!(
@@ -171,56 +139,378 @@ fn retired_runtime_limits_are_ignored_on_saved_reads_without_mutating_configurat
             [],
         )
         .unwrap();
-        assert!(store.read().is_err());
+        let before = snapshot();
+        assert!(ConfigStore::open(&path, None).is_err());
+        assert_eq!(snapshot(), before);
+        assert_eq!(
+            db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))
+                .unwrap(),
+            4
+        );
+        db.execute(
+            "DELETE FROM host_configuration WHERE key='limits.unknown_timeout_ms'",
+            [],
+        )
+        .unwrap();
+        let (store, reopened) = ConfigStore::open(&path, None).unwrap();
+        assert_eq!(
+            serde_json::to_value(&reopened).unwrap(),
+            serde_json::to_value(&original).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(store.read().unwrap()).unwrap(),
+            serde_json::to_value(&original).unwrap()
+        );
     }
 }
 
 #[test]
-fn configuration_fields_use_defaults_only_when_missing() {
+fn migration_applies_defaults_and_structured_reads_reject_invalid_values() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.sqlite");
-    let (store, _) = ConfigStore::open(&path, Some(&config(dir.path()))).unwrap();
-    let db = rusqlite::Connection::open(&path).unwrap();
+    let db = v4_configuration(&path, &config(dir.path()));
     db.execute(
         "DELETE FROM host_configuration WHERE key = 'http.listen' OR key LIKE 'limits.%'",
         [],
     )
     .unwrap();
     db.execute("UPDATE host_configuration SET value=json_remove(value,'$[0].connect_timeout_ms') WHERE key='models.providers'", []).unwrap();
-    let loaded = store.read().unwrap();
+    let (store, loaded) = ConfigStore::open(&path, None).unwrap();
     assert_eq!(loaded.http.listen.to_string(), "127.0.0.1:8765");
     assert_eq!(loaded.limits.channel_capacity, 128);
     assert_eq!(
         serde_json::to_value(&loaded).unwrap()["models"]["providers"][0]["connect_timeout_ms"],
         10000
     );
+    db.execute("UPDATE host_configuration SET channel_capacity=0", [])
+        .unwrap();
+    assert!(store.read().is_err());
+    assert!(
+        db.execute(
+            "UPDATE host_configuration SET channel_capacity='invalid'",
+            []
+        )
+        .is_err()
+    );
+    db.execute("DELETE FROM host_configuration", []).unwrap();
+    assert!(store.read().is_err());
+}
+
+#[test]
+fn structured_configuration_preserves_catalog_order_references_and_native_values() {
+    use furica_orchestrator::configuration::application::{
+        ModelProtocol, ModelReference, RuntimeLimits,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.sqlite");
+    let mut original = config(dir.path());
+    original.workspace = dir.path().join("中文 'workspace'");
+    original.http.listen = "[::1]:1234".parse().unwrap();
+    original.http.allowed_origins = vec![
+        "https://z.example".into(),
+        "http://localhost:3000".into(),
+        "https://z.example".into(),
+    ];
+    original.acp.as_mut().unwrap().args = vec![
+        "--name".into(),
+        "中文 'quoted'\nvalue".into(),
+        "".into(),
+        "--name".into(),
+    ];
+    original.acp.as_mut().unwrap().auth_method = Some("oauth".into());
+    original.limits = RuntimeLimits {
+        channel_capacity: 64,
+        inference_timeout_ms: 11111,
+        max_history_messages: 17,
+        max_context_bytes: 30001,
+        max_output_tokens: 999,
+        max_utterance_ms: 20001,
+        max_generated_audio_ms: 25001,
+        max_acp_sessions: 7,
+        max_runs: 9,
+        question_timeout_ms: 7777,
+        heartbeat_timeout_ms: 55555,
+        upload_retry_limit: 5,
+        upload_retry_window_ms: 3210,
+        context_max_bytes: 10000000,
+    };
+    original.models.providers[0].id = "z.provider".into();
+    original.models.providers[0].name = "供应商 'quoted'".into();
+    original.models.providers[0].api_key = "key-with-\"quotes\"".into();
+    original.models.providers[0].models[0].supports_reasoning_effort = true;
+    let mut second_model = original.models.providers[0].models[0].clone();
+    second_model.id = "a.model".into();
+    original.models.providers[0].models.push(second_model);
+    let mut responses = original.models.providers[0].clone();
+    responses.id = "a.provider".into();
+    responses.protocol = ModelProtocol::OpenaiResponses;
+    responses.models.truncate(1);
+    responses.models[0].max_tokens_field = "max_completion_tokens".into();
+    responses.models[0].supports_reasoning_effort = false;
+    responses.models[0].supports_reasoning = true;
+    let mut anthropic = responses.clone();
+    anthropic.id = "m.provider".into();
+    anthropic.protocol = ModelProtocol::Anthropic;
+    anthropic.models[0].supports_reasoning = false;
+    anthropic.models[0].supports_adaptive_thinking = true;
+    anthropic.models[0].supports_thinking_budget = true;
+    original.models.providers.extend([responses, anthropic]);
+    original.models.default = Some(ModelReference {
+        provider: "z.provider".into(),
+        model: "a.model".into(),
+    });
+    for (purpose, provider) in [("route", "a.provider"), ("reply", "m.provider")] {
+        original.models.overrides.insert(
+            purpose.into(),
+            ModelReference {
+                provider: provider.into(),
+                model: "test".into(),
+            },
+        );
+    }
+    // The same fixture exercises both migration and subsequent native reads/writes.
+    let db = v4_configuration(&path, &original);
+    db.execute_batch(
+        "CREATE TABLE sessions(id TEXT PRIMARY KEY,document TEXT NOT NULL);
+        INSERT INTO sessions VALUES('kept','unchanged history');",
+    )
+    .unwrap();
+    assert_eq!(
+        ConfigStore::open(&path, Some(&original))
+            .err()
+            .unwrap()
+            .code,
+        "already_initialized"
+    );
+    assert_eq!(
+        db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))
+            .unwrap(),
+        4
+    );
+    let (store, migrated) = ConfigStore::open(&path, None).unwrap();
+    assert_eq!(
+        serde_json::to_value(&migrated).unwrap(),
+        serde_json::to_value(&original).unwrap()
+    );
+    store.save(&migrated).unwrap();
+    assert_eq!(
+        serde_json::to_value(store.read().unwrap()).unwrap(),
+        serde_json::to_value(&original).unwrap()
+    );
+    assert_eq!(
+        db.query_row("SELECT document FROM sessions WHERE id='kept'", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap(),
+        "unchanged history"
+    );
     assert_eq!(
         db.query_row(
-            "SELECT count(*) FROM host_configuration WHERE key LIKE 'limits.%'",
+            "SELECT api_key FROM configuration_providers WHERE id='z.provider'",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        original.models.providers[0].api_key
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT typeof(channel_capacity) FROM host_configuration",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "integer"
+    );
+    db.execute(
+        "UPDATE configuration_providers SET name=?1 WHERE id='z.provider'",
+        ["直接 SQL '更新'"],
+    )
+    .unwrap();
+    assert_eq!(
+        store.read().unwrap().models.providers[0].name,
+        "直接 SQL '更新'"
+    );
+    db.execute_batch("PRAGMA foreign_keys=ON").unwrap();
+    assert!(
+        db.execute(
+            "UPDATE configuration_model_selections SET model_id='missing' WHERE purpose='default'",
+            []
+        )
+        .is_err()
+    );
+    assert!(
+        db.execute(
+            "UPDATE configuration_models SET supports_reasoning_effort=2",
+            []
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn speech_variants_and_disabling_optional_modules_replace_all_saved_rows() {
+    use furica_orchestrator::configuration::application::SpeechConfig;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.sqlite");
+    let mut original = config(dir.path());
+    let (store, _) = ConfigStore::open(&path, Some(&original)).unwrap();
+    for (stt_index, stt) in [
+        json!(null),
+        json!({"provider":"sensevoice","model_path":"/模型/model.onnx","tokens_path":"/模型/tokens.txt"}),
+        json!({"provider":"aliyun","endpoint":"https://speech.example/stt","model":"stt","api_key":"stt-key"}),
+        json!({"provider":"volcengine","endpoint":"https://speech.example/stt","model":"stt","api_key":"stt-key","resource_id":"stt-resource"}),
+    ].into_iter().enumerate() {
+        for (tts_index, tts) in [
+            json!(null),
+            json!({"provider":"aliyun","endpoint":"wss://speech.example/tts","model":"tts","voice":"中文","api_key":"tts-key"}),
+            json!({"provider":"volcengine","endpoint":"https://speech.example/tts","model":"tts","voice":"中文","api_key":"tts-key","resource_id":"tts-resource"}),
+        ].into_iter().enumerate() {
+            let speech = json!({"stt":stt,"tts":tts,"vad":{"speech_threshold":0.6,"silence_threshold":0.2,"min_speech_ms":100,"min_silence_ms":800}});
+            original.speech = Some(serde_json::from_value::<SpeechConfig>(speech.clone()).unwrap());
+            let migration_path = dir.path().join(format!("speech-{stt_index}-{tts_index}.sqlite"));
+            v4_configuration(&migration_path, &original);
+            let migrated = ConfigStore::open(&migration_path, None).unwrap().1;
+            assert_eq!(serde_json::to_value(migrated).unwrap()["speech"], speech);
+            store.save(&original).unwrap();
+            assert_eq!(
+                serde_json::to_value(store.read().unwrap()).unwrap()["speech"],
+                speech
+            );
+        }
+    }
+    original.models.default = None;
+    original.acp = None;
+    original.speech = None;
+    original.http.allowed_origins.clear();
+    store.save(&original).unwrap();
+    assert_eq!(
+        serde_json::to_value(store.read().unwrap()).unwrap(),
+        serde_json::to_value(&original).unwrap()
+    );
+    assert!(!store.read().unwrap().models.providers.is_empty());
+    original.models.providers.clear();
+    store.save(&original).unwrap();
+    assert_eq!(
+        serde_json::to_value(store.read().unwrap()).unwrap(),
+        serde_json::to_value(&original).unwrap()
+    );
+    let db = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(db.query_row("SELECT (SELECT count(*) FROM configuration_stt)
+        +(SELECT count(*) FROM configuration_tts)+(SELECT count(*) FROM configuration_speech)
+        +(SELECT count(*) FROM configuration_acp)+(SELECT count(*) FROM configuration_acp_args)
+        +(SELECT count(*) FROM configuration_model_selections)+(SELECT count(*) FROM configuration_models)
+        +(SELECT count(*) FROM configuration_providers)+(SELECT count(*) FROM configuration_origins)", [], |r|r.get::<_,u32>(0)).unwrap(), 0);
+}
+
+#[test]
+fn migration_and_late_save_failures_roll_back_schema_version_and_all_configuration() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.sqlite");
+    let mut original = config(dir.path());
+    original.acp.as_mut().unwrap().args = vec!["original".into()];
+    let db = v4_configuration(&path, &original);
+    let old_rows = db
+        .query_row("SELECT count(*) FROM host_configuration", [], |r| {
+            r.get::<_, u32>(0)
+        })
+        .unwrap();
+    db.execute_batch("CREATE TABLE configuration_acp(conflict TEXT)")
+        .unwrap();
+    assert!(ConfigStore::open(&path, None).is_err());
+    assert_eq!(
+        db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))
+            .unwrap(),
+        4
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM host_configuration", [], |r| r
+            .get::<_, u32>(0))
+            .unwrap(),
+        old_rows
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name='configuration_providers'",
             [],
             |r| r.get::<_, u32>(0)
         )
         .unwrap(),
         0
     );
+    db.execute_batch("DROP TABLE configuration_acp").unwrap();
+    let (store, _) = ConfigStore::open(&path, None).unwrap();
+    db.execute_batch("CREATE TRIGGER fail_args BEFORE INSERT ON configuration_acp_args BEGIN SELECT RAISE(ABORT,'late failure'); END;").unwrap();
+    let mut candidate = original.clone();
+    candidate.http.allowed_origins.clear();
+    candidate.models = Default::default();
+    candidate.limits.inference_timeout_ms = 12345;
+    candidate.acp.as_mut().unwrap().args = vec!["changed".into()];
+    assert!(store.save(&candidate).is_err());
+    assert_eq!(
+        serde_json::to_value(store.read().unwrap()).unwrap(),
+        serde_json::to_value(&original).unwrap()
+    );
+}
+
+#[test]
+fn native_sql_defaults_match_typed_defaults_without_rewriting_on_read() {
+    use furica_orchestrator::configuration::application::OrchestratorConfig;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.sqlite");
+    let expected: OrchestratorConfig =
+        serde_json::from_value(json!({"http":{},"workspace":dir.path(),"speech":{}})).unwrap();
+    let (store, _) = ConfigStore::open(&path, Some(&expected)).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute("DELETE FROM host_configuration", []).unwrap();
     db.execute(
-        "INSERT INTO host_configuration(key,value) VALUES('limits.channel_capacity','0')",
-        [],
+        "INSERT INTO host_configuration(id,workspace) VALUES(1,?1)",
+        [dir.path().to_str().unwrap()],
     )
     .unwrap();
-    assert!(store.read().is_err());
-    db.execute(
-        "UPDATE host_configuration SET value='\"invalid\"' WHERE key='limits.channel_capacity'",
-        [],
-    )
-    .unwrap();
-    assert!(store.read().is_err());
-    db.execute(
-        "DELETE FROM host_configuration WHERE key IN ('limits.channel_capacity','models.providers')",
-        [],
-    )
-    .unwrap();
-    assert!(store.read().is_err());
+    db.execute("DELETE FROM configuration_speech", []).unwrap();
+    db.execute("INSERT INTO configuration_speech(id) VALUES(1)", [])
+        .unwrap();
+    let data_version: u32 = db
+        .query_row("PRAGMA data_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(store.read().unwrap()).unwrap(),
+        serde_json::to_value(expected).unwrap()
+    );
+    assert_eq!(
+        db.query_row("PRAGMA data_version", [], |r| r.get::<_, u32>(0))
+            .unwrap(),
+        data_version
+    );
+}
+
+fn v4_configuration(
+    path: &std::path::Path,
+    config: &furica_orchestrator::configuration::application::OrchestratorConfig,
+) -> rusqlite::Connection {
+    fn insert(db: &rusqlite::Connection, key: &str, value: &serde_json::Value) {
+        if let serde_json::Value::Object(fields) = value {
+            for (field, value) in fields {
+                let path = if key.is_empty() {
+                    field.clone()
+                } else {
+                    format!("{key}.{field}")
+                };
+                insert(db, &path, value);
+            }
+        } else {
+            db.execute(
+                "INSERT INTO host_configuration(key,value) VALUES(?1,?2)",
+                rusqlite::params![key, value.to_string()],
+            )
+            .unwrap();
+        }
+    }
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch("CREATE TABLE host_configuration(key TEXT PRIMARY KEY NOT NULL,value TEXT NOT NULL); PRAGMA user_version=4;").unwrap();
+    insert(&db, "", &serde_json::to_value(config).unwrap());
+    db
 }
 
 #[test]

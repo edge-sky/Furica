@@ -8,9 +8,13 @@
 %% 本地 TTS 仅预留统一 ONNX 推理接入，不表示已有可用实现；本图不新增对象字段或接口签名。
 %% 依据：本次用户确认；configuration/application/models.rs; facade/application/configuration.rs; infrastructure/components/; ../furica-local/flow.mmd
 %% 相关流程：flow.mmd; task-call-flow.mmd
-%% 本次重构：api_key / http.token 直接明文配置，不读取凭证环境变量；不迁移旧配置。
+%% api_key / http.token 直接明文配置，不读取凭证环境变量；不兼容更早的单模型配置。
+%% 配置存储：v5 使用类型化关系表直接读写；首次打开 v4 时事务迁移，不改变会话与任务表。
 flowchart TD
-    sqlite[("SQLite 配置")] --> load["Orchestrator 读取或接收候选配置"]
+    legacy[("v4 SQLite JSON 字段配置")] --> migrate["首次打开：事务内校验并迁移到 v5<br/>失败回滚；保留会话与任务表"]
+    migrate --> sqlite[("v5 SQLite 结构化配置表<br/>类型化列、列表顺序与模型外键")]
+    sqlite --> read["在同一读事务内直接映射现有配置类型<br/>正常读写不经过 JSON"]
+    read --> load["Orchestrator 读取或接收候选配置"]
     shell["Shell 供应商与模型管理表单<br/>独立默认模型、用途模型选择器"] --> load
     toml["系统与判断提示词 TOML"] --> validate
 

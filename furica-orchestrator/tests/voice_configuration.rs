@@ -18,7 +18,7 @@ fn old_speech_settings_default_and_custom_vad_survives_storage() {
     doc["speech"]["vad"] = json!({"speech_threshold":0.4,"silence_threshold":0.25,"min_speech_ms":128,"min_silence_ms":1200});
     let custom: OrchestratorConfig = serde_json::from_value(doc.clone()).unwrap();
     custom.validate().unwrap();
-    let (store, _) = ConfigStore::open(&dir.path().join("config.sqlite3"), Some(&custom)).unwrap();
+    let (store, _) = ConfigStore::open(dir.path().join("config.sqlite3"), Some(&custom)).unwrap();
     assert_eq!(
         serde_json::to_value(store.read().unwrap()).unwrap()["speech"],
         doc["speech"]
