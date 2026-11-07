@@ -1,5 +1,5 @@
 //! Fixed frontend for the pinned SenseVoiceSmall sherpa-onnx export.
-use furica_core::{Error, Result};
+use furica_executor::{Error, Result};
 use kaldi_fbank::{FbankOptions, OnlineFbank, WindowType};
 use tokio_util::sync::CancellationToken;
 

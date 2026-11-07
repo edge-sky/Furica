@@ -1,7 +1,7 @@
 //! Regression coverage for the speech consumers of extracted HTTP mechanics.
 use crate::tests::http::{closed, respond};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use furica_core::{
+use furica_executor::{
     audio::AudioFrame,
     stt::{Stt, Utterance},
 };
@@ -105,7 +105,7 @@ async fn volcengine_http_stt_and_chunked_tts_keep_wire_behavior() {
         sample_rate: 24_000,
     })
     .unwrap();
-    let audio = furica_core::tts::synthesize(
+    let audio = furica_executor::tts::synthesize(
         &adapter,
         "hello".into(),
         24_000,
@@ -184,7 +184,7 @@ async fn cosyvoice_websocket_task_and_split_pcm_still_complete() {
         sample_rate: 24_000,
     })
     .unwrap();
-    let audio = furica_core::tts::synthesize(
+    let audio = furica_executor::tts::synthesize(
         &adapter,
         "hello".into(),
         24_000,

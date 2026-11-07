@@ -8,7 +8,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use furica_core::{
+use furica_executor::{
     Error, Result,
     stt::{Stt, Utterance},
 };
@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 /// One reusable CPU recognizer for the sherpa-onnx SenseVoiceSmall export.
 ///
 /// Clones share one session and one inference slot. Concurrent calls return
-/// `Busy`; the host owns scheduling and deadlines. No audio or results persist.
+/// `Busy`; the orchestrator owns scheduling and deadlines. No audio or results persist.
 #[derive(Clone)]
 pub struct SenseVoiceStt {
     session: Arc<Mutex<Session>>,

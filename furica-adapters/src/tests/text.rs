@@ -1,6 +1,6 @@
 //! Actual HTTP/SSE fixtures; no provider credentials or external network.
 use crate::tests::http::{closed, server, server_bytes};
-use furica_core::{
+use furica_executor::{
     Error, Result,
     text_model::{self, *},
 };

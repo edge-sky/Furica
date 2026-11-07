@@ -7,7 +7,7 @@ use std::{
     thread,
 };
 
-use furica_core::{
+use furica_executor::{
     audio::AudioFrame,
     stt::{Stt, Utterance},
 };

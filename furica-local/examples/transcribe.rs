@@ -1,7 +1,7 @@
 //! Offline file example; does not access a microphone or a network.
 use std::{env, path::PathBuf, time::Instant};
 
-use furica_core::{
+use furica_executor::{
     audio::AudioFrame,
     stt::{Stt, Utterance},
 };

@@ -1,0 +1,6 @@
+{
+  "http": {
+    "token": "replace-with-at-least-32-random-bytes"
+  },
+  "workspace": "/absolute/path/to/workspace"
+}

@@ -1,0 +1,76 @@
+use super::TaskState;
+use crate::{
+    Result,
+    playback::PlaybackPosition,
+    text_model::{ModelEvent, ModelMessage, ModelRequest, ModelResponse, TextModel, ToolCall},
+};
+use async_trait::async_trait;
+use serde_json::Value;
+use std::{sync::Arc, time::Duration};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+/// Context is assembled by the caller. No business session or routing purpose enters Executor.
+pub enum TaskRequest {
+    Generate {
+        request: ModelRequest,
+        model: Arc<dyn TextModel>,
+        tools: Option<Arc<dyn TaskTools>>,
+        max_messages: usize,
+        max_context_bytes: usize,
+        max_rounds: usize,
+        timeout: Duration,
+    },
+    Transcribe {
+        utterance: crate::stt::Utterance,
+        model: Arc<dyn crate::stt::Stt>,
+        max_utterance: Duration,
+        max_text_bytes: usize,
+        timeout: Duration,
+    },
+    Synthesize {
+        text: String,
+        model: Arc<dyn crate::tts::Tts>,
+        sample_rate: u32,
+        max_audio: Duration,
+        max_text_bytes: usize,
+        timeout: Duration,
+    },
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub enum TaskResult {
+    Model(ModelResponse),
+    Transcript(String),
+    SpeechFinished,
+}
+
+#[derive(Clone, Debug)]
+pub enum TaskEvent {
+    State(TaskState),
+    Model(ModelEvent),
+    /// A complete execution record. Orchestrator must save it and acknowledge its sequence.
+    Record {
+        sequence: u64,
+        message: ModelMessage,
+    },
+    Audio(crate::tts::SynthesizedAudio),
+    Result(TaskResult),
+    Error(String),
+}
+
+#[async_trait]
+pub trait TaskCallback: Send + Sync {
+    async fn event(&self, task_id: Uuid, event: TaskEvent) -> Result<()>;
+}
+
+/// Tool side effects and actual platform feedback belong to the supplied capability.
+#[async_trait]
+pub trait TaskTools: Send + Sync {
+    async fn invoke(&self, call: ToolCall, cancel: CancellationToken) -> Result<Value>;
+    async fn playback(&self, _position: PlaybackPosition) -> Result<()> {
+        Err(crate::Error::State(
+            "task has no playback capability".into(),
+        ))
+    }
+}

@@ -1,10 +1,10 @@
-//! ACP wire updates mapped into Core message and tool records.
-use furica_core::sessions::ExecutionEvent;
+//! ACP wire updates mapped into Executor message and tool records.
+use furica_executor::sessions::ExecutionEvent;
 use serde_json::Value;
 use uuid::Uuid;
 
 pub(super) fn normalize_update(run_id: Option<Uuid>, value: &Value) -> Option<ExecutionEvent> {
-    use furica_core::sessions::MessageRole;
+    use furica_executor::sessions::MessageRole;
     match value.get("sessionUpdate")?.as_str()? {
         "agent_message_chunk" | "user_message_chunk" | "agent_thought_chunk" => {
             let mut content = value.get("content")?.clone();
@@ -35,7 +35,7 @@ pub(super) fn normalize_update(run_id: Option<Uuid>, value: &Value) -> Option<Ex
     }
 }
 pub(super) fn normalize_tool(run_id: Option<Uuid>, v: &Value) -> Option<ExecutionEvent> {
-    use furica_core::sessions::ToolCallState;
+    use furica_executor::sessions::ToolCallState;
     let string = |name| v.get(name).and_then(Value::as_str).map(str::to_owned);
     let state = match v.get("status").and_then(Value::as_str) {
         Some("pending") => Some(ToolCallState::Pending),

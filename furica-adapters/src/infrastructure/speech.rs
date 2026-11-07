@@ -5,7 +5,7 @@ use std::pin::Pin;
 use base64::{Engine, engine::general_purpose::STANDARD};
 #[cfg(feature = "volcengine")]
 use bytes::Bytes;
-use furica_core::{Error, Result, stt::Utterance, tts::SynthesizedAudio};
+use furica_executor::{Error, Result, stt::Utterance, tts::SynthesizedAudio};
 #[cfg(feature = "volcengine")]
 use futures_core::Stream;
 use futures_util::StreamExt;

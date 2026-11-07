@@ -2,7 +2,7 @@
 
 Furica 本地语音能力实现，原包名为 `furica-vad`，现使用 `furica-local` / `furica_local`。包含 Silero VAD 和可选的 SenseVoiceSmall INT8 整句 STT。
 
-默认只启用 VAD，不依赖 Core；`sensevoice` feature 增加 Core `Stt` 端口实现。模型与词表均从本地加载，运行时不下载。云端 ASR 留在 `furica-adapters`，Core 继续拥有音频、STT 契约和会话编排。
+默认只启用 VAD，不依赖 Executor；`sensevoice` feature 增加 Executor `Stt` 端口实现。模型与词表均从本地加载，运行时不下载。云端 ASR 留在 `furica-adapters`，Executor 继续拥有音频、STT 契约和会话编排。
 
 ## SenseVoiceSmall 整句识别
 
@@ -10,12 +10,12 @@ Furica 本地语音能力实现，原包名为 `furica-vad`，现使用 `furica-
 furica-local = { path = "../furica-local", features = ["sensevoice"] }
 ```
 
-唯一新增公开类型为 `asr::SenseVoiceStt`。构造器 `from_files(model_path, tokens_path)` 同步加载并预热模型；宿主在开始接收音频前调用。自动识别语种，启用标点和数字规范化，CPU 使用 2 个 intra-op 线程。
+唯一新增公开类型为 `asr::SenseVoiceStt`。构造器 `from_files(model_path, tokens_path)` 同步加载并预热模型；编排层在开始接收音频前调用。自动识别语种，启用标点和数字规范化，CPU 使用 2 个 intra-op 线程。
 
 ```rust,no_run
 # #[cfg(feature = "sensevoice")]
-# async fn example(utterance: furica_core::stt::Utterance) -> furica_core::Result<()> {
-use furica_core::stt::Stt;
+# async fn example(utterance: furica_executor::stt::Utterance) -> furica_executor::Result<()> {
+use furica_executor::stt::Stt;
 use furica_local::asr::SenseVoiceStt;
 use tokio_util::sync::CancellationToken;
 
@@ -29,7 +29,7 @@ println!("{text}");
 # }
 ```
 
-输入复用 Core `Utterance`：16 kHz 单声道 PCM16，总长 25 ms–30 s，最多 4096 帧，每帧非空且不超过 200 ms，帧序号严格递增。超长、格式不符及非法帧明确报错，不自动截断、补零或重采样。输出为最终 `String`，去除语言、情绪和事件等标签。独立 ASR 调用不重复运行 VAD；宿主应只提交确认的语音段。真实模型对纯静音可能产生文字，不能将 ASR 当作静音检测器。
+输入复用 Executor `Utterance`：16 kHz 单声道 PCM16，总长 25 ms–30 s，最多 4096 帧，每帧非空且不超过 200 ms，帧序号严格递增。超长、格式不符及非法帧明确报错，不自动截断、补零或重采样。输出为最终 `String`，去除语言、情绪和事件等标签。独立 ASR 调用不重复运行 VAD；编排层应只提交确认的语音段。真实模型对纯静音可能产生文字，不能将 ASR 当作静音检测器。
 
 推理和特征提取在 Tokio blocking worker 上执行，需要在 Tokio runtime 内调用。一个实例及其克隆共享一个推理槽；重叠调用返回 `Busy`，不建立无界队列。取消或丢弃 future 会通知特征提取/解码停止并请求 ONNX 终止推理；返回取消不等于原生计算已经结束，推理槽保留到 worker 实际退出。调用方负责总体超时。
 
@@ -53,11 +53,11 @@ cargo run --release --locked -p furica-local --features sensevoice \
 
 ## 文件组织
 
-`vad/domain/` 保存原有边界触发规则，`vad/infrastructure/` 保存 Silero ONNX 实现；`asr/infrastructure/` 保存 SenseVoice 适配器、特征提取和解码。Core 现有领域类型和端口直接复用，不新增通用模型基类、转录 DTO 或平行的能力接口。VAD 原有类型仍从 crate 根导出，也可通过 `vad` 模块访问。
+`vad/domain/` 保存原有边界触发规则，`vad/infrastructure/` 保存 Silero ONNX 实现；`asr/infrastructure/` 保存 SenseVoice 适配器、特征提取和解码。Executor 现有领域类型和端口直接复用，不新增通用模型基类、转录 DTO 或平行的能力接口。VAD 原有类型仍从 crate 根导出，也可通过 `vad` 模块访问。
 
 ## Silero VAD
 
-输入为 16 kHz、单声道 PCM16，每次恰好 512 样本（32 ms）；输出每帧原始语音概率和可选的开始/结束事件。VAD 模型加载与逐帧推理均为同步阻塞调用，由宿主安排工作线程。
+输入为 16 kHz、单声道 PCM16，每次恰好 512 样本（32 ms）；输出每帧原始语音概率和可选的开始/结束事件。VAD 模型加载与逐帧推理均为同步阻塞调用，由编排层安排工作线程。
 
 ```no_run
 use furica_local::{FRAME_SAMPLES, SileroVad, VadConfig};
@@ -95,7 +95,7 @@ println!("{final_event:?}");
 - [官方状态维护实现](https://github.com/snakers4/silero-vad/blob/v6.2.1/src/silero_vad/utils_vad.py)
 - [模型 MIT 许可](https://github.com/snakers4/silero-vad/blob/v6.2.1/LICENSE)
 
-宿主负责校验和分发模型。加载时检查输入输出契约并执行一次静音推理后重置；这验证契约兼容性，不证明模型身份。支持 `input`、`state`、`sr` 输入和 `output`、`stateN` 输出，16 kHz 分支使用 64 样本上下文及 `[2, 1, 128]` 循环状态，不承诺其他模型契约兼容。
+Orchestrator 使用 `SileroVad::builtin(config)` 加载随包内置的上述固定模型；`from_file` 仍供独立调用方与测试使用。加载时检查输入输出契约并执行一次静音推理后重置；这验证契约兼容性，不证明模型身份。支持 `input`、`state`、`sr` 输入和 `output`、`stateN` 输出，16 kHz 分支使用 64 样本上下文及 `[2, 1, 128]` 循环状态，不承诺其他模型契约兼容。
 
 ## 构建与验证
 
@@ -186,10 +186,21 @@ cargo +1.88.0 check --locked -p furica-local --all-features --all-targets
 - 7 项触发状态机测试、5 项公开接口/模型错误测试通过；测试夹具是独立的微型 ONNX 图，不是 Silero 模型。夹具与参考结果可通过 `tests/fixtures/generate.py` 复现。
 - 固定 Silero v6.2.1 真实模型测试通过：24 帧静音/确定性波形的概率与 Python ONNX Runtime 1.19.2 独立参考结果误差不超过 `1e-6`；重置后逐帧输出完全一致；额外 50 帧静音无开始事件。
 - 系统离线合成的英文语音，转换为 16 kHz PCM16 并加首尾静音后，通过真实模型及 `detect` 示例产生一对开始/结束事件：`start_sample = 16896`、`end_sample = 159232`，分别在帧起点 `17408`、`163840` 返回。
-- `cargo test --locked --workspace --all-targets -- --include-ignored` 通过（设置上述模型路径），共 65 项测试，现有 Core 的 42 项测试无回归。`cargo test --locked --workspace --doc` 的两个文档示例均通过编译。
+- `cargo test --locked --workspace --all-targets -- --include-ignored` 通过（设置上述模型路径），共 65 项测试，现有 Executor 的 42 项测试无回归。`cargo test --locked --workspace --doc` 的两个文档示例均通过编译。
 - `cargo clippy --locked --workspace --all-targets -- -D warnings` 通过。
 - `cargo fmt --all --check`、`git diff --check` 通过。
 
 以上验证本地推理契约与触发实现，不证明真实麦克风、中文短句、AEC 或复杂背景噪声下的准确率与端到端延迟。
 
 本轮没有打开真实麦克风；设备格式、系统授权、实际断连和长时间录音稳定性仍需用户主动运行示例验证。离线测试中的设备故障与停止信号通过控制状态模拟，未声称完成真实设备验收。
+
+## 公共 ONNX 入口
+
+`furica_local::onnx::load_file(path, intra_threads)` 和 `load_bytes(bytes, intra_threads)`
+统一创建 CPU ONNX Runtime `Session`，设置 1 个 inter-op 线程，intra-op 线程范围为 1–64。
+VAD 使用 1 个 intra-op 线程，SenseVoice 使用 2 个；模型契约检查、预处理、解码、
+并发占用和取消仍由各能力适配器负责。推理使用返回会话的 `run` / `run_with_options`，
+张量类型从 `furica_local::onnx::ort` 复用，不引入通用张量 DTO。
+
+内存加载的会话可在输入字节释放后继续执行；模型不会在运行时下载。
+这也是后续本地 TTS 的复用入口，目前没有可激活的本地 TTS 适配器。

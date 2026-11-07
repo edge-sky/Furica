@@ -1,4 +1,4 @@
-//! Provider configuration; model and credential choices remain host-owned.
+//! Provider configuration; model and credential choices remain orchestrator-owned.
 #[derive(Clone)]
 pub struct SttConfig {
     pub api_key: String,

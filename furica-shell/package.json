@@ -1,0 +1,8 @@
+{
+  "name": "furica-shell",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "scripts": { "dev": "tauri dev", "build": "tauri build", "test": "node --experimental-vm-modules --test tests/*.test.mjs" },
+  "devDependencies": { "@tauri-apps/cli": "^2" }
+}

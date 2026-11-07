@@ -1,7 +1,7 @@
 //! Replaceable implementations of Furica's capability contracts.
 //!
 //! Provider modules expose their existing configuration and capability adapters.
-//! Infrastructure details remain private; the host selects and injects adapters.
+//! Infrastructure details remain private; the orchestrator selects and injects adapters.
 #![doc = include_str!("../README.md")]
 
 #[cfg(feature = "aliyun")]

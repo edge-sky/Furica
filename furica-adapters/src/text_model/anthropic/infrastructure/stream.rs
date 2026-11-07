@@ -1,7 +1,7 @@
-//! Request-local protocol lifecycle, bounded buffering and Core event conversion.
+//! Request-local protocol lifecycle, bounded buffering and Executor event conversion.
 use super::continuation::project;
 use crate::infrastructure::text::{self, Sse, bad, push, string};
-use furica_core::{Error, Result, text_model::*};
+use furica_executor::{Error, Result, text_model::*};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -229,7 +229,7 @@ impl State {
                 match string(&b.raw, "type")? {
                     "tool_use" => {
                         if b.partial {
-                            // Core alone decides whether incomplete arguments can be discarded on truncation.
+                            // Executor alone decides whether incomplete arguments can be discarded on truncation.
                             if let Ok(value) = serde_json::from_str::<Value>(&b.args) {
                                 b.raw["input"] = value;
                             } else {

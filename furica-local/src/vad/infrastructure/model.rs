@@ -1,7 +1,6 @@
 use std::path::Path;
 
 use ort::{
-    execution_providers::CPUExecutionProvider,
     session::Session,
     tensor::TensorElementType,
     value::{TensorRef, ValueType},
@@ -20,14 +19,18 @@ pub(crate) struct Model {
 
 impl Model {
     pub fn load(path: &Path) -> Result<Self, VadError> {
-        let session = (|| {
-            Session::builder()?
-                .with_execution_providers([CPUExecutionProvider::default().build()])?
-                .with_intra_threads(1)?
-                .with_inter_threads(1)?
-                .commit_from_file(path)
-        })()
-        .map_err(|source| VadError::Model {
+        Self::from_session(crate::onnx::load_file(path, 1))
+    }
+
+    pub fn builtin() -> Result<Self, VadError> {
+        Self::from_session(crate::onnx::load_bytes(
+            include_bytes!("../../../model/silero_vad.onnx"),
+            1,
+        ))
+    }
+
+    fn from_session(session: ort::Result<Session>) -> Result<Self, VadError> {
+        let session = session.map_err(|source| VadError::Model {
             source: Box::new(source),
         })?;
         validate_contract(&session)?;

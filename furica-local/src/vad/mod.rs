@@ -98,6 +98,15 @@ impl SileroVad {
         })
     }
 
+    /// Use the bundled Silero VAD. No external model path is required.
+    pub fn builtin(config: VadConfig) -> Result<Self, VadError> {
+        Ok(Self {
+            trigger: Trigger::new(config)?,
+            model: Model::builtin()?,
+            needs_reset: false,
+        })
+    }
+
     /// Process exactly one mono PCM16 frame at 16 kHz in capture order.
     /// Invalid length does not advance any state. Inference/output errors
     /// require [`Self::reset`] before the stream can be used again.

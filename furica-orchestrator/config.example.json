@@ -1,0 +1,44 @@
+{
+  "http": {
+    "listen": "127.0.0.1:8765",
+    "token": "replace-with-at-least-32-random-bytes",
+    "allowed_origins": []
+  },
+  "workspace": "/absolute/path/to/workspace",
+  "speech": null,
+  "acp": {
+    "command": "/absolute/path/to/acp-agent",
+    "agent_id": "configured-acp-agent",
+    "args": [],
+    "auth_method": null,
+    "handshake_timeout_ms": 15000,
+    "run_timeout_ms": 600000,
+    "cancel_timeout_ms": 5000,
+    "idle_timeout_ms": 1800000
+  },
+  "limits": {},
+  "models": {
+    "providers": [
+      {
+        "id": "main",
+        "name": "主供应商",
+        "base_url": "https://your-model-provider.example/v1",
+        "protocol": "openai_compatible",
+        "api_key": "replace-with-provider-api-key",
+        "connect_timeout_ms": 10000,
+        "models": [
+          {
+            "id": "REPLACE_WITH_MODEL_NAME",
+            "max_tokens_field": "max_completion_tokens",
+            "supports_reasoning_effort": false
+          }
+        ]
+      }
+    ],
+    "default": {
+      "provider": "main",
+      "model": "REPLACE_WITH_MODEL_NAME"
+    },
+    "overrides": {}
+  }
+}

@@ -200,7 +200,7 @@ async fn serve(
     let transport = AcpAgent::new(AcpAgentConfig::new(&config.command).args(config.args.clone()));
     let result = agent_client_protocol::Client
             .builder()
-            .name("furica-core")
+            .name("furica-executor")
             .on_receive_notification(
                 async move |notification: SessionNotification, _cx| {
                     let Some(route) = lookup(&notification_routes, &notification.session_id.to_string()) else { return Ok(()); };
@@ -396,7 +396,7 @@ async fn serve(
                 );
                 let initialize = InitializeRequest::new(ProtocolVersion::V1)
                     .client_capabilities(capabilities)
-                    .client_info(Implementation::new("furica-core", env!("CARGO_PKG_VERSION")));
+                    .client_info(Implementation::new("furica-executor", env!("CARGO_PKG_VERSION")));
                 let init = tokio::select! {
                     biased;
                     _ = stop.cancelled() => return Ok(()),

@@ -1,6 +1,6 @@
 use std::{fs::File, io::Read, path::Path};
 
-use furica_core::{Error, Result};
+use furica_executor::{Error, Result};
 use tokio_util::sync::CancellationToken;
 
 use super::check_cancel;

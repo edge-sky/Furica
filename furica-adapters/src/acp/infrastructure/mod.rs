@@ -36,7 +36,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use furica_core::{
+use furica_executor::{
     Error, Result,
     sessions::{
         AcpSession, Answer, ExecutionEvent, ExecutionInput, Executor, PermissionOption,

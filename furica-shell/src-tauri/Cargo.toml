@@ -1,0 +1,26 @@
+[package]
+name = "furica-shell"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Furica macOS desktop client with an embedded Orchestrator"
+license = "MIT"
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[dependencies]
+furica-orchestrator = { path = "../../furica-orchestrator" }
+furica-executor = { path = "../../furica-executor" }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+uuid = { version = "1", features = ["serde"] }
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dev-dependencies]
+tempfile = "3"
