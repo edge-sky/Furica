@@ -140,6 +140,11 @@ body[data-voice="true"] .voice-switch { background: var(--raised); }
 .settings-section:last-child { border: 0; margin-bottom: 0; padding-bottom: 12px; }
 .section-heading { justify-content: space-between; align-items: flex-start; margin-bottom: 20px; }
 .section-heading button { flex: none; }
+#settings-providers > .section-heading { flex-wrap: wrap; align-items: flex-end; gap: 16px; }
+#settings-providers > .section-heading > div:first-child { flex: 1; min-width: min(100%, 240px); }
+.provider-add-controls { display: flex; align-items: flex-end; gap: 12px; width: 360px; max-width: 100%; }
+.provider-add-controls label { flex: 1; min-width: 0; }
+.provider-add-controls button { height: 40px; }
 #model-providers:empty::after { content: "尚未添加供应商。添加后即可配置文本模型。"; display: block; margin-top: 20px; padding: 20px; background: var(--ground); color: var(--muted); border-radius: var(--radius); }
 .config-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 16px; margin: 24px 0 0; }
 #configuration label { display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
@@ -222,6 +227,7 @@ body[data-voice="true"] .voice-switch { background: var(--raised); }
   .config-grid { grid-template-columns: 1fr; gap: 16px; }
   #configuration #speech-settings .vad-settings .config-grid { grid-template-columns: 1fr; }
   .section-heading { flex-wrap: wrap; }
+  #configuration #provider-preset { height: 44px; }
   #configuration fieldset { padding: 16px; }
   .settings-footer { padding: 12px 16px; gap: 8px; }
   .settings-footer .toolbar { margin-left: auto; }

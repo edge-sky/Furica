@@ -141,6 +141,66 @@ const namedButton = (root, label) => { const found = findElement(root, (e) => e.
 const edit = (control, value) => { control.value = value; control.oninput(); };
 const choose = (control, value) => { control.value = value; control.onchange(); };
 
+test("provider presets initialize independent editable drafts and preserve existing model selections", async () => {
+  const reference = { provider: "existing", model: "general" };
+  let saved = { http: { token: "TOKEN" }, workspace: "/workspace", models: {
+    providers: [{ id: "existing", name: "Existing", base_url: "https://provider.example/v1", protocol: "openai_compatible", api_key: "EXISTING_KEY", models: [{ id: "general" }] }],
+    default: reference, overrides: { route: reference },
+  }, speech: null };
+  const ui = await page((op, args) => {
+    if (op === "configuration") return saved;
+    if (op === "configuration_save") saved = JSON.parse(JSON.stringify(args.configuration));
+    return null;
+  });
+  await ui.get("settings").onclick();
+  const picker = ui.get("provider-preset"), cards = () => ui.get("model-providers").children;
+  assert.equal(picker.value, "");
+  assert.equal(picker.children.length, 9);
+  picker.value = "anthropic";
+  ui.get("provider-add").onclick();
+  assert.equal(labelControl(cards()[1], "供应商名").value, "Anthropic");
+  assert.equal(labelControl(cards()[1], "Base URL（包含 API 版本前缀）").value, "https://api.anthropic.com/v1");
+  assert.equal(labelControl(cards()[1], "响应协议").value, "anthropic");
+  assert.equal(labelControl(cards()[1], "API 版本").value, "2023-06-01");
+  assert.equal(labelControl(cards()[1], "API Key").value, "");
+  assert.equal(cards()[1].children.filter((e) => e.className === "model-row").length, 0);
+  await ui.get("config-save").onclick();
+  assert.equal(ui.calls.filter((c) => c.operation === "configuration_save").length, 0);
+  assert.equal(labelControl(cards()[1], "API Key").getAttribute("aria-invalid"), "true");
+  edit(labelControl(cards()[1], "API Key"), "NEW_KEY");
+  edit(labelControl(cards()[1], "供应商名"), "My gateway");
+  edit(labelControl(cards()[1], "Base URL（包含 API 版本前缀）"), "https://gateway.example/custom/v1");
+  edit(labelControl(cards()[1], "API 版本"), "custom-version");
+  // Selecting a different preset only affects the next addition.
+  picker.value = "gemini";
+  assert.equal(labelControl(cards()[1], "供应商名").value, "My gateway");
+  // A second account starts from the original preset, with a fresh ID and no key.
+  picker.value = "anthropic";
+  ui.get("provider-add").onclick();
+  assert.equal(labelControl(cards()[2], "供应商名").value, "Anthropic");
+  assert.equal(labelControl(cards()[2], "API 版本").value, "2023-06-01");
+  assert.equal(labelControl(cards()[2], "API Key").value, "");
+  edit(labelControl(cards()[2], "API Key"), "SECOND_KEY");
+  await ui.get("config-save").onclick();
+  assert.equal(saved.models.providers.length, 3);
+  assert.equal(new Set(saved.models.providers.map((p) => p.id)).size, 3);
+  assert.deepEqual(saved.models.default, reference);
+  assert.deepEqual(saved.models.overrides.route, reference);
+  assert.equal(saved.models.providers[0].api_key, "EXISTING_KEY");
+  assert.equal(saved.models.providers[1].name, "My gateway");
+  assert.equal(saved.models.providers[1].base_url, "https://gateway.example/custom/v1");
+  assert.equal(saved.models.providers[1].version, "custom-version");
+  assert.equal(saved.models.providers[2].base_url, "https://api.anthropic.com/v1");
+  assert.deepEqual(saved.models.providers[1].models, []);
+  assert.ok(!JSON.stringify(saved).includes("preset"));
+  // Custom creation still offers blank fields after using a preset.
+  picker.value = "";
+  ui.get("provider-add").onclick();
+  assert.equal(labelControl(cards()[3], "供应商名").value, "新供应商");
+  assert.equal(labelControl(cards()[3], "Base URL（包含 API 版本前缀）").value, "");
+  assert.equal(labelControl(cards()[3], "响应协议").value, "openai_compatible");
+});
+
 test("provider/model forms keep activation explicit and save default and purpose references", async () => {
   let saved = { http: { token: "TOKEN" }, workspace: "/workspace", models: { providers: [], default: null, overrides: {} }, speech: null };
   const ui = await page((op, args) => {

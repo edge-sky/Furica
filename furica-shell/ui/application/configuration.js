@@ -1,6 +1,7 @@
 import { call } from "../infrastructure/orchestrator.js";
 import { $ } from "../infrastructure/dom.js";
 import { selectLocalPath } from "../infrastructure/files.js";
+import { providerPresets } from "../domain/configuration/provider-presets.js";
 
 const purposes = { reply: "业务回复", route: "路由判断", clarify: "澄清询问", summary: "临时对话总结", description_judgment: "描述更新判断", description: "描述生成" };
 const protocols = { openai_compatible: "Chat Completions", openai_responses: "Responses", anthropic: "Anthropic Messages" };
@@ -294,9 +295,14 @@ export function initConfiguration(action, showSettings) {
     $("active-config").hidden = true;
     showSettings(true);
   });
+  $("provider-preset").replaceChildren(...[["", "自定义"], ...Object.entries(providerPresets).map(([id, preset]) => [id, preset.name])].map(([value, label]) => {
+    const option = node("option", label); option.value = value; return option;
+  }));
+  $("provider-preset").value = "";
   $("provider-add").onclick = () => {
     const id = `provider-${Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("")}`;
-    providers().push({ id, name: "新供应商", base_url: "", protocol: "openai_compatible", api_key: "", models: [] });
+    const preset = providerPresets[$("provider-preset").value] ?? { name: "新供应商", base_url: "", protocol: "openai_compatible" };
+    providers().push({ id, ...preset, api_key: "", models: [] });
     renderProviders(); renderSelections();
   };
   $("config-close").onclick = () => showSettings(false);
