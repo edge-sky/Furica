@@ -6,7 +6,7 @@ use serde_json::Value;
 use std::ffi::{CString, c_char};
 
 unsafe extern "C" {
-    fn furica_audio_start() -> i32;
+    fn furica_audio_start(diagnostic: *mut u8, capacity: i32) -> i32;
     fn furica_audio_stop();
     fn furica_audio_pause_capture(paused: i32) -> i32;
     fn furica_audio_capture_paused() -> i32;
@@ -42,10 +42,21 @@ impl MacAudio {
     }
 
     pub fn start() -> Result<Self, String> {
-        match unsafe { furica_audio_start() } {
+        let mut diagnostic = [0_u8; 8192];
+        match unsafe { furica_audio_start(diagnostic.as_mut_ptr(), diagnostic.len() as i32) } {
             0 => Ok(Self),
-            1 => Err("麦克风权限未授权，请在系统设置中允许 Furica 使用麦克风".into()),
-            _ => Err("无法准备音频设备或启用系统 AEC".into()),
+            code => {
+                let end = diagnostic
+                    .iter()
+                    .position(|byte| *byte == 0)
+                    .unwrap_or(diagnostic.len());
+                if end > 0 {
+                    return Err(String::from_utf8_lossy(&diagnostic[..end]).into_owned());
+                }
+                Err(format!(
+                    "音频启动失败，原生层未返回诊断信息（状态码 {code}）"
+                ))
+            }
         }
     }
 

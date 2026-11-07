@@ -61,7 +61,12 @@ ACP 执行记录与 Executor 调度任务分别显示。普通输入始终交给
 ## 语音与生命周期
 
 macOS 使用 AVAudioEngine 的 VoiceProcessingIO 启用系统 AEC，AVAudioConverter
-输出 16 kHz 单声道 PCM16。采集缓存最多 1 秒，一批最多 1600 样本、100 ms，
+输出 16 kHz 单声道 PCM16。VoiceProcessingIO 的采集 tap 与 mixer→output 连接在启动前
+显式使用相同的单声道 Float32 客户端格式，采样率取默认输出设备的硬件采样率；播放器仍接收
+16 kHz 单声道音频，由 mixer 转换。不会将系统聚合设备的多声道格式直接用作采集格式。
+启动失败时，界面显示失败阶段、原始 NSError domain/code 和错误说明；系统日志中的
+`Furica audio` 记录包含硬件格式、请求的客户端格式及配置后的两端格式，资源清理不会丢失错误信息。
+采集缓存最多 1 秒，一批最多 1600 样本、100 ms，
 一次仅一个上传在途；429 只在 Orchestrator 现有预算内重试原批次。心跳与播放独立运行。
 播放缓存最多 3 秒；溢出、设备重配置、系统休眠或 Orchestrator 关闭通道时停止并释放，
 重新开启创建新通道，不重放旧音频。

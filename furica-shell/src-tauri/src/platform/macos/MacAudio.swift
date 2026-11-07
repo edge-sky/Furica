@@ -25,15 +25,36 @@ private final class MacAudio {
     private var capturePaused = false
     private var captureGeneration: UInt64 = 0
 
-    func start() -> Int32 {
+    // The caller owns this buffer for the synchronous call. Copy diagnostics before
+    // cleanup so neither another call nor releasing the engine can erase the error.
+    func start(_ diagnostic: UnsafeMutablePointer<UInt8>, _ capacity: Int) -> Int32 {
+        if capacity > 0 { diagnostic[0] = 0 }
+        func failure(_ stage: String, _ error: NSError, formats: String = "", code: Int32 = 2) -> Int32 {
+            let message = "音频启动失败（\(stage)）：\(error.localizedDescription) [\(error.domain): \(error.code)]"
+            NSLog("Furica audio: %@; %@", message, formats)
+            if capacity > 0 {
+                let bytes = Array(message.utf8.prefix(capacity - 1)) + [UInt8(0)]
+                bytes.withUnsafeBufferPointer { diagnostic.update(from: $0.baseAddress!, count: $0.count) }
+            }
+            return code
+        }
+        func invalid(_ description: String) -> NSError {
+            NSError(domain: "app.furica.audio", code: 2,
+                    userInfo: [NSLocalizedDescriptionKey: description])
+        }
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized: break
         case .notDetermined:
             let done = DispatchSemaphore(value: 0)
             AVCaptureDevice.requestAccess(for: .audio) { _ in done.signal() }
-            guard done.wait(timeout: .now() + 60) == .success,
-                  AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return 1 }
-        default: return 1
+            guard done.wait(timeout: .now() + 60) == .success else {
+                return failure("请求麦克风权限", invalid("等待系统授权超时，请完成授权后重试"))
+            }
+            guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+                return failure("检查麦克风权限", invalid("请在系统设置中允许 Furica 使用麦克风"), code: 1)
+            }
+        default:
+            return failure("检查麦克风权限", invalid("请在系统设置中允许 Furica 使用麦克风"), code: 1)
         }
         return queue.sync {
             stopLocked()
@@ -41,24 +62,52 @@ private final class MacAudio {
             let player = AVAudioPlayerNode()
             self.engine = engine
             self.player = player
+            var stage = "检查默认音频设备"
+            var formats = ""
             do {
-                // VoiceProcessingIO supplies AEC using this engine's output reference.
-                try engine.inputNode.setVoiceProcessingEnabled(true)
-                let source = engine.inputNode.outputFormat(forBus: 0)
-                guard source.sampleRate > 0, source.channelCount > 0,
-                      let pcm = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000,
-                                             channels: 1, interleaved: true),
-                      let converter = AVAudioConverter(from: source, to: pcm) else {
-                    stopLocked(); return 2
+                let input = engine.inputNode
+                let output = engine.outputNode
+                let inputHardware = input.inputFormat(forBus: 0)
+                let outputHardware = output.outputFormat(forBus: 0)
+                formats = "input.hardware=\(inputHardware); output.hardware=\(outputHardware)"
+                guard inputHardware.sampleRate.isFinite, inputHardware.sampleRate > 0,
+                      inputHardware.channelCount > 0,
+                      outputHardware.sampleRate.isFinite, outputHardware.sampleRate > 0,
+                      outputHardware.channelCount > 0 else {
+                    throw invalid("默认输入或输出设备不可用")
                 }
+                stage = "启用系统 AEC"
+                NSLog("Furica audio [%@]: %@", stage, formats)
+                // VoiceProcessingIO supplies AEC using this engine's output reference.
+                try input.setVoiceProcessingEnabled(true)
+                guard input.isVoiceProcessingEnabled, output.isVoiceProcessingEnabled else {
+                    throw invalid("输入或输出节点未启用 Voice Processing")
+                }
+                stage = "配置 VoiceProcessingIO 格式"
+                // VPIO's two client sides must match. Its aggregate hardware format
+                // can include microphone/reference channels and is not our tap format.
+                guard let source = AVAudioFormat(standardFormatWithSampleRate: outputHardware.sampleRate,
+                                                 channels: 1),
+                      let playback = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1),
+                      let pcm = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000,
+                                             channels: 1, interleaved: true) else {
+                    throw invalid("无法创建音频客户端格式")
+                }
+                formats += "; requested.client=\(source)"
                 engine.attach(player)
-                let output = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
-                engine.connect(player, to: engine.mainMixerNode, format: output)
+                let mixer = engine.mainMixerNode
+                engine.connect(player, to: mixer, format: playback)
+                engine.connect(mixer, to: output, format: source)
+                stage = "创建采集格式转换器"
+                guard let converter = AVAudioConverter(from: source, to: pcm) else {
+                    throw invalid("无法将采集音频转换为 16 kHz 单声道 PCM16")
+                }
                 lock.lock()
                 running = true
                 let current = epoch
                 lock.unlock()
-                engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: source) { [weak self] buffer, _ in
+                stage = "安装采集 tap"
+                input.installTap(onBus: 0, bufferSize: 1024, format: source) { [weak self] buffer, _ in
                     guard let self else { return }
                     self.lock.lock()
                     let inputGeneration = self.captureGeneration
@@ -88,9 +137,19 @@ private final class MacAudio {
                     self.capture.append(UnsafeRawPointer(samples).assumingMemoryBound(to: UInt8.self), count: count)
                 }
                 tapped = true
-                engine.prepare()
+                stage = "校验 VoiceProcessingIO 格式"
+                let inputClient = input.outputFormat(forBus: 0)
+                let outputClient = output.inputFormat(forBus: 0)
+                formats += "; input.client=\(inputClient); output.client=\(outputClient)"
+                guard inputClient.isEqual(source), outputClient.isEqual(source) else {
+                    throw invalid("VoiceProcessingIO 输入和输出的客户端格式不一致")
+                }
+                stage = "启动音频引擎"
+                NSLog("Furica audio [%@]: %@", stage, formats)
+                // start() also prepares the engine and returns the original NSError.
                 try engine.start()
                 player.play()
+                NSLog("Furica audio [启动成功]: %@", formats)
                 observers.append(NotificationCenter.default.addObserver(
                     forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
                 ) { [weak self] _ in self?.fault() })
@@ -99,8 +158,9 @@ private final class MacAudio {
                 ) { [weak self] _ in self?.fault() })
                 return 0
             } catch {
+                let result = failure(stage, error as NSError, formats: formats)
                 stopLocked()
-                return 2
+                return result
             }
         }
     }
@@ -230,7 +290,9 @@ private final class MacAudio {
     }
 }
 
-@_cdecl("furica_audio_start") public func audioStart() -> Int32 { MacAudio.shared.start() }
+@_cdecl("furica_audio_start") public func audioStart(_ diagnostic: UnsafeMutablePointer<UInt8>, _ capacity: Int32) -> Int32 {
+    MacAudio.shared.start(diagnostic, Int(capacity))
+}
 @_cdecl("furica_audio_stop") public func audioStop() { MacAudio.shared.stop() }
 @_cdecl("furica_audio_pause_capture") public func audioPauseCapture(_ paused: Int32) -> Int32 {
     MacAudio.shared.pauseCapture(paused != 0)
