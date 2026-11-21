@@ -1,5 +1,7 @@
 # 基于配置的实例管理与热更新方案
 
+> 历史提案。当前接入方式和配置以 [Orchestrator 文档](../furica-orchestrator/README.md) 为准。
+
 > 历史设计记录。当前任务入口与模块边界以 [Orchestrator / Executor 任务边界](orchestrator-executor-task-refactor.md) 和根目录 Architecture 为准；文中旧语音运行时和显式 Session 输入接口已移除。
 
 日期：2026-10-26。
@@ -23,7 +25,7 @@
 | `Components` 定义在 facade，只保留 backend、Agent 绑定和语音控制 | [Orchestrator 定义](../furica-orchestrator/src/facade/application/mod.rs)，`Components` | 迁入基础设施组件，显式持有基础能力与对应配置 |
 | Orchestrator 分别持有配置、Components 和会话运行状态 | [Orchestrator 定义](../furica-orchestrator/src/facade/application/mod.rs)，`Orchestrator`、`OrchestratorState` | 配置和实例通过同一份资源访问；会话运行状态仍归 Orchestrator |
 | Executor 和 SessionManager 已取得自己的 backend、Agent 与限制参数 | [会话运行时](../furica-orchestrator/src/facade/application/lifecycle.rs)，`start_runtime`、`rebuild_sessions` | 更新时停止并重建相关运行状态，不能只替换实例引用 |
-| PUT 当前只保存 SQL 并返回需要重启 | [HTTP 接口](../furica-orchestrator/src/facade/http/mod.rs)，`PUT /configuration` 分支 | 改为调用 Orchestrator 的统一更新用例 |
+| PUT 当前只保存 SQL 并返回需要重启 | 原 HTTP 接口，`PUT /configuration` 分支 | 改为调用 Orchestrator 的统一更新用例 |
 
 ## 3. 职责与文件组织
 
@@ -140,7 +142,7 @@ SQL 事务和内存发布不是一个跨介质原子事务。上述顺序将内�
 | `http.listen`、`http.token`、`http.allowed_origins`、`workspace` | 首版作为启动参数，变化时拒绝本次在线应用并返回需要重启的字段 |
 | `limits.channel_capacity`、`limits.context_max_bytes` | 首版作为启动参数；分别涉及 Orchestrator 公共事件通道、HTTP 并发额度和持久化存储对象 |
 
-启动参数边界依据：[HTTP 持有状态](../furica-orchestrator/src/facade/http/mod.rs)，`Access`、`serve`；[Orchestrator 通道及存储创建](../furica-orchestrator/src/facade/application/mod.rs)，`Orchestrator::new`。这些参数并非理论上不能热更，只是不由本次能力实例替换自动覆盖。
+启动参数边界依据：原 HTTP 服务持有状态，`Access`、`serve`；[Orchestrator 通道及存储创建](../furica-orchestrator/src/facade/application/mod.rs)，`Orchestrator::new`。这些参数并非理论上不能热更，只是不由本次能力实例替换自动覆盖。
 
 PUT 若混合修改启动项和运行项，建议整体拒绝且不保存，不做部分应用。显式 reload 若发现启动项与当前进程不一致，拒绝应用并报告需要重启；已经发生的外部 SQL 改动不撤销。是否另外提供“仅保存下次启动配置”不在本轮增加。
 

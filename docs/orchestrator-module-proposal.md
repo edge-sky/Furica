@@ -1,5 +1,7 @@
 # furica-orchestrator 模块方案
 
+> 历史提案。当前接入方式和配置以 [Orchestrator 文档](../furica-orchestrator/README.md) 为准。
+
 > 历史设计记录。当前任务入口与模块边界以 [Orchestrator / Executor 任务边界](orchestrator-executor-task-refactor.md) 和根目录 Architecture 为准；文中旧语音运行时和显式 Session 输入接口已移除。
 
 > 历史设计记录：数据库边界与交付方式以 [当前数据流](session-data-flow.md) 为准，本文旧快照/存储接口不再适用。

@@ -29,7 +29,7 @@ impl Orchestrator {
         self.database(move |store| store.page(owner, &resource, offset, limit))
             .await
     }
-    /// Explicit diagnostic/export query. HTTP pagination never loads this full value.
+    /// Load the full session history for diagnostics or export.
     pub async fn query(&self) -> Result<SessionData> {
         self.flush().await?;
         let data = self

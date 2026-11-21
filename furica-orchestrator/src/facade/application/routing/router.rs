@@ -22,7 +22,6 @@ impl Orchestrator {
         }
         if text.trim().is_empty() || text.len() > 65536 {
             return Err(Error::new(
-                400,
                 "invalid_text",
                 "text must contain 1–65536 bytes",
             ));
@@ -31,7 +30,7 @@ impl Orchestrator {
         // Caller disconnection cannot abandon accepted input between routing and persistence.
         tokio::spawn(async move { orchestrator.route_input(text, source).await })
             .await
-            .map_err(|_| Error::new(503, "routing_failed", "input worker failed"))?
+            .map_err(|_| Error::retryable("routing_failed", "input worker failed"))?
     }
     async fn route_input(self: &Arc<Self>, text: String, source: MessageSource) -> Result<()> {
         // Serialize primary-task admission, including attribution and publication of its marker.
@@ -50,8 +49,7 @@ impl Orchestrator {
                 .await;
         }
         if self.components.current().model_for("route").is_none() {
-            return Err(Error::new(
-                503,
+            return Err(Error::retryable(
                 "model_unavailable",
                 "conversation model is not configured",
             ));
@@ -86,11 +84,11 @@ impl Orchestrator {
         ));
         messages.push(ModelMessage::User(text.clone()));
         let decision = self.internal("route", messages).await?;
-        let value: Value = serde_json::from_str(decision.trim())
-            .map_err(|_| Error::new(503, "invalid_route", "router returned an invalid decision"))?;
+        let value: Value = serde_json::from_str(decision.trim()).map_err(|_| {
+            Error::retryable("invalid_route", "router returned an invalid decision")
+        })?;
         if value.as_object().is_none_or(|object| object.len() != 1) {
-            return Err(Error::new(
-                503,
+            return Err(Error::retryable(
                 "invalid_route",
                 "router returned conflicting decisions",
             ));
@@ -115,14 +113,13 @@ impl Orchestrator {
                 .and_then(Value::as_str)
                 .and_then(|id| Uuid::parse_str(id).ok())
                 .ok_or_else(|| {
-                    Error::new(503, "invalid_route", "router returned an invalid decision")
+                    Error::retryable("invalid_route", "router returned an invalid decision")
                 })?;
             if !candidates
                 .iter()
                 .any(|(s, _, temp)| !*temp && s.id == id && s.state == SessionState::Active)
             {
-                return Err(Error::new(
-                    503,
+                return Err(Error::retryable(
                     "invalid_route",
                     "router selected an unavailable session",
                 ));
@@ -292,7 +289,7 @@ impl Orchestrator {
             .await?
         {
             TaskResult::Model(response) => Ok(response.message.text()),
-            _ => Err(Error::new(503, "invalid_result", "expected model result")),
+            _ => Err(Error::retryable("invalid_result", "expected model result")),
         }
     }
     async fn maintain_description(self: &Arc<Self>, owner: Uuid, temporary: bool) -> Result<()> {
@@ -327,14 +324,13 @@ impl Orchestrator {
             .internal("description_judgment", messages.clone())
             .await?;
         let value: Value = serde_json::from_str(decision.trim())
-            .map_err(|_| Error::new(503, "invalid_judgment", "invalid description judgment"))?;
+            .map_err(|_| Error::retryable("invalid_judgment", "invalid description judgment"))?;
         if value.get("update").and_then(Value::as_bool) != Some(true) {
             return Ok(());
         }
         let description = self.internal("description", messages).await?;
         if description.trim().is_empty() || description.len() > 4096 {
-            return Err(Error::new(
-                503,
+            return Err(Error::retryable(
                 "invalid_description",
                 "invalid session description",
             ));

@@ -22,16 +22,12 @@ use std::{
     },
     time::Duration,
 };
-use tokio::{
-    sync::{Notify, mpsc},
-    task::JoinHandle,
-};
+use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 pub fn config(dir: &Path) -> OrchestratorConfig {
     serde_json::from_value(json!({
-        "http":{"listen":"127.0.0.1:0","token":"tttttttttttttttttttttttttttttttt","allowed_origins":["http://localhost:3000"]},
         "workspace":dir,"models":{"providers":[{"id":"test","name":"Test provider","protocol":"openai_compatible",
         "base_url":"http://127.0.0.1:1234/v1","api_key":"fixture-api-key","connect_timeout_ms":1000,
         "models":[{"id":"test","max_tokens_field":"max_tokens"}]}],
@@ -291,55 +287,6 @@ pub async fn until(mut check: impl FnMut() -> bool) {
     })
     .await
     .expect("condition did not become true");
-}
-
-pub struct Server {
-    pub orchestrator: Arc<Orchestrator>,
-    pub base: String,
-    pub token: String,
-    pub client: reqwest::Client,
-    stop: CancellationToken,
-    task: JoinHandle<furica_orchestrator::Result<()>>,
-}
-impl Server {
-    pub async fn start(orchestrator: Arc<Orchestrator>, _dir: &Path) -> Self {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let token = "t".repeat(32);
-        let stop = CancellationToken::new();
-        let cancel = stop.clone();
-        let task = tokio::spawn(furica_orchestrator::facade::http::serve(
-            listener,
-            orchestrator.clone(),
-            token.clone(),
-            async move {
-                cancel.cancelled().await;
-            },
-        ));
-        Self {
-            orchestrator,
-            base,
-            token,
-            client: reqwest::Client::builder().no_proxy().build().unwrap(),
-            stop,
-            task,
-        }
-    }
-    pub fn get(&self, path: &str) -> reqwest::RequestBuilder {
-        self.client
-            .get(format!("{}{path}", self.base))
-            .bearer_auth(&self.token)
-    }
-    pub fn post(&self, path: &str) -> reqwest::RequestBuilder {
-        self.client
-            .post(format!("{}{path}", self.base))
-            .bearer_auth(&self.token)
-    }
-    pub async fn close(self) {
-        self.stop.cancel();
-        self.task.await.unwrap().unwrap();
-        self.orchestrator.shutdown().await.unwrap();
-    }
 }
 
 pub fn seed_session(dir: &Path) -> furica_executor::sessions::Session {

@@ -11,7 +11,6 @@ async fn shell(directory: &std::path::Path) -> Arc<ShellState> {
     std::fs::write(
         &initial,
         serde_json::to_vec(&json!({
-            "http":{},
             "workspace":directory.join("workspace")
         }))
         .unwrap(),

@@ -1,5 +1,4 @@
 //! Business orchestration, context assembly and persistence for Furica.
-//! Embedded clients and the loopback HTTP facade share the same application use cases.
 pub mod bootstrap;
 pub mod configuration;
 pub mod facade;

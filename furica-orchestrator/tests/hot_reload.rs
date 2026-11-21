@@ -127,7 +127,7 @@ async fn completed(orchestrator: &Orchestrator, session: uuid::Uuid) {
 }
 
 #[tokio::test]
-async fn put_rebuilds_model_and_reload_applies_sql_and_same_config_prompt_edits() {
+async fn update_rebuilds_model_and_reload_applies_sql_and_same_config_prompt_edits() {
     let directory = tempfile::tempdir().unwrap();
     let (endpoint_a, mut requests_a, _, stop_a, task_a) = provider().await;
     let (endpoint_b, mut requests_b, _, stop_b, task_b) = provider().await;
@@ -143,7 +143,6 @@ async fn put_rebuilds_model_and_reload_applies_sql_and_same_config_prompt_edits(
     )
     .unwrap();
     let orchestrator = start(initial).await;
-    let server = Server::start(orchestrator.clone(), directory.path()).await;
     let session = seed_session(directory.path());
     orchestrator.input("first".into()).await.unwrap();
     let request = requests_a.recv().await.unwrap();
@@ -162,19 +161,10 @@ async fn put_rebuilds_model_and_reload_applies_sql_and_same_config_prompt_edits(
         "system = 'updated {{language}}'",
     )
     .unwrap();
-    let applied = server
-        .client
-        .put(format!("{}/configuration", server.base))
-        .bearer_auth(&server.token)
-        .json(&changed)
-        .send()
+    orchestrator
+        .update_configuration(serde_json::from_value(changed).unwrap())
         .await
         .unwrap();
-    assert_eq!(applied.status(), 200);
-    assert_eq!(
-        applied.json::<Value>().await.unwrap(),
-        json!({"saved":true,"applied":true,"restart_required":false})
-    );
     let session = seed_session(directory.path());
     orchestrator.input("second".into()).await.unwrap();
     let request = requests_b.recv().await.unwrap();
@@ -189,29 +179,16 @@ async fn put_rebuilds_model_and_reload_applies_sql_and_same_config_prompt_edits(
     pending.limits.max_output_tokens = 92;
     store.save(&pending).unwrap();
     assert_eq!(
-        server
-            .get("/configuration")
-            .send()
+        orchestrator
+            .saved_configuration()
             .await
             .unwrap()
-            .json::<Value>()
-            .await
-            .unwrap()["limits"]["max_output_tokens"],
+            .limits
+            .max_output_tokens,
         92
     );
-    assert_eq!(
-        server
-            .get("/configuration/active")
-            .send()
-            .await
-            .unwrap()
-            .json::<Value>()
-            .await
-            .unwrap()["limits"]["max_output_tokens"],
-        91
-    );
-    let response = server.post("/configuration/reload").send().await.unwrap();
-    assert_eq!(response.status(), 200);
+    assert_eq!(orchestrator.config().limits.max_output_tokens, 91);
+    orchestrator.reload_configuration().await.unwrap();
     assert_eq!(orchestrator.config().limits.max_output_tokens, 92);
     // No config change: reload must still reread and render the prompt file.
     std::fs::write(
@@ -227,7 +204,7 @@ async fn put_rebuilds_model_and_reload_applies_sql_and_same_config_prompt_edits(
     assert_eq!(request["messages"][0]["content"], "same config new prompt");
     completed(&orchestrator, session.id).await;
     assert!(requests_a.try_recv().is_err());
-    server.close().await;
+    orchestrator.shutdown().await.unwrap();
     stop_a.cancel();
     stop_b.cancel();
     task_a.await.unwrap();
@@ -366,9 +343,6 @@ async fn startup_changes_are_rejected_without_partial_save_or_task_disruption() 
     let initial = minimal(directory.path());
     let orchestrator = start(initial.clone()).await;
     for (field, value) in [
-        ("http.listen", json!("127.0.0.1:12345")),
-        ("http.token", json!("another-token-with-at-least-32-bytes")),
-        ("http.allowed_origins", json!(["http://localhost:4000"])),
         ("workspace", json!(directory.path().join("other"))),
         ("limits.channel_capacity", json!(64)),
         ("limits.context_max_bytes", json!(1024)),
@@ -453,7 +427,7 @@ async fn save_failure_leaves_orchestrator_unready_and_reload_can_recover() {
 }
 
 #[tokio::test]
-async fn concurrent_puts_and_reloads_keep_sql_and_active_configuration_consistent() {
+async fn concurrent_updates_and_reloads_keep_sql_and_active_configuration_consistent() {
     let directory = tempfile::tempdir().unwrap();
     let orchestrator = start(minimal(directory.path())).await;
     let mut jobs = tokio::task::JoinSet::new();

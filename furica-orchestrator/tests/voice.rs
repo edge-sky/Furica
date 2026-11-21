@@ -34,8 +34,8 @@ async fn concurrent_open_and_expired_owners_are_isolated() {
             .heartbeat(id(&lease), "wrong")
             .await
             .unwrap_err()
-            .status,
-        401
+            .code,
+        "invalid_voice_token"
     );
     orchestrator
         .close_voice(id(&lease), token(&lease))
@@ -48,8 +48,8 @@ async fn concurrent_open_and_expired_owners_are_isolated() {
             .upload(id(&lease), token(&lease), 0, vec![0, 0])
             .await
             .unwrap_err()
-            .status,
-        410
+            .code,
+        "voice_closed"
     );
     assert_eq!(
         orchestrator
@@ -57,8 +57,8 @@ async fn concurrent_open_and_expired_owners_are_isolated() {
             .await
             .err()
             .unwrap()
-            .status,
-        410
+            .code,
+        "voice_closed"
     );
     orchestrator.shutdown().await.unwrap();
 }
@@ -86,16 +86,16 @@ async fn upload_deduplicates_and_rejects_gaps_and_conflicts() {
             .upload(id(&lease), token(&lease), 0, vec![1, 0])
             .await
             .unwrap_err()
-            .status,
-        409
+            .code,
+        "batch_conflict"
     );
     assert_eq!(
         orchestrator
             .upload(id(&lease), token(&lease), 2, vec![0, 0])
             .await
             .unwrap_err()
-            .status,
-        409
+            .code,
+        "sequence_gap"
     );
     assert!(
         orchestrator
@@ -113,8 +113,8 @@ async fn upload_deduplicates_and_rejects_gaps_and_conflicts() {
             .await
             .err()
             .unwrap()
-            .status,
-        409
+            .code,
+        "download_claimed"
     );
     cancel.cancel();
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -147,8 +147,8 @@ async fn heartbeat_timeout_releases_channel() {
             .heartbeat(id(&lease), token(&lease))
             .await
             .unwrap_err()
-            .status,
-        410
+            .code,
+        "voice_closed"
     );
     assert!(orchestrator.health().await["voice_channel_id"].is_null());
     orchestrator.shutdown().await.unwrap();

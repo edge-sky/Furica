@@ -94,7 +94,7 @@ furica-adapters/src/
 Components 将对应 OrchestratorConfig、渲染提示词、实例和取消令牌组成一组资源，ComponentManager 串行管理替换。
 OrchestratorConfig 保持纯数据定义，配置数据库仍归 infrastructure/sqlite。
 
-facade/application/configuration 编排 PUT 和显式 reload：仅保存文本模型配置时共享语音、ACP 和生命周期资源，
+facade/application/configuration 编排保存和显式重载：仅保存文本模型配置时共享语音、ACP 和生命周期资源，
 构建所选模型并事务保存、发布，现有任务不受影响。其他配置变更与显式 reload 先构建候选资源，
 再关闭业务接入、中断旧任务并落库，最后发布新资源。基础设施组件不反向调用 Orchestrator。
 Components 直接持有模型与能力，不再装配旧 VoiceBackend；Executor 的统一任务端口承担执行。详细边界见 [实例管理与热更新方案](configured-components-proposal.md)。

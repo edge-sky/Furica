@@ -50,7 +50,7 @@ export async function refreshReplyModel() {
 
 export function initConfiguration(action, showSettings) {
   let models = { providers: [], default: null, overrides: {} }, speech = null;
-  let workspace = "", acpCommand = "", httpToken = "", fieldSequence = 0;
+  let workspace = "", acpCommand = "", fieldSequence = 0;
   const fields = new Map();
   const missing = (label) => (value) => typeof value !== "string" || !value.trim() ? `请填写${label}。` : "";
   function forget(prefix) {
@@ -130,8 +130,8 @@ export function initConfiguration(action, showSettings) {
     wrapper.append(field, picker); return wrapper;
   }
   function renderRuntimePaths() {
-    forget("workspace"); forget("acp.command"); forget("http.token");
-    const fields = [pathInput("工作区文件夹", workspace, (value) => { workspace = value; }, true, "workspace"), field("http.token", "HTTP 访问令牌（独立 Orchestrator）", httpToken, (value) => { httpToken = value; })];
+    forget("workspace"); forget("acp.command");
+    const fields = [pathInput("工作区文件夹", workspace, (value) => { workspace = value; }, true, "workspace")];
     try {
       if (JSON.parse($("config").value).acp) fields.push(pathInput("ACP 可执行文件", acpCommand, (value) => { acpCommand = value; }, false, "acp.command"));
     } catch { /* Keep the path controls available while the JSON draft is incomplete. */ }
@@ -277,8 +277,6 @@ export function initConfiguration(action, showSettings) {
     models.providers ??= []; models.overrides ??= {}; models.default ??= null;
     speech = value.speech ?? null;
     workspace = value.workspace ?? "";
-    httpToken = value.http?.token ?? "";
-    if (value.http) delete value.http.token;
     acpCommand = value.acp?.command ?? "";
     delete value.workspace;
     if (value.acp) delete value.acp.command;
@@ -286,7 +284,7 @@ export function initConfiguration(action, showSettings) {
     $("config").value = JSON.stringify(value, null, 2);
     renderProviders(); renderSelections(); renderSpeech(); renderRuntimePaths();
     const feedback = $("config-json-feedback"); feedback.hidden = true; feedback.textContent = "";
-    for (const path of ["configuration", "http", "acp", "limits"]) fields.set(path, [$("config"), feedback]);
+    for (const path of ["configuration", "acp", "limits"]) fields.set(path, [$("config"), feedback]);
   }
   $("config").oninput = renderRuntimePaths;
   $("settings").onclick = () => action(async () => {
@@ -328,8 +326,6 @@ export function initConfiguration(action, showSettings) {
     if (!configuration || typeof configuration !== "object" || Array.isArray(configuration)) throw { field: "configuration", message: "Orchestrator 配置须为 JSON 对象。" };
     if ("models" in configuration || "speech" in configuration || "model" in configuration) throw { field: "configuration", message: "请通过上方表单配置模型与语音能力。" };
     if ("workspace" in configuration || (configuration.acp && "command" in configuration.acp)) throw { field: "configuration", message: "请通过系统选择器填写本地路径。" };
-    configuration.http ??= {};
-    configuration.http.token = httpToken;
     if (configuration.acp) configuration.acp.command = acpCommand;
     await call("configuration_save", { configuration: { ...configuration, workspace, models, speech } });
     load(await call("configuration"));

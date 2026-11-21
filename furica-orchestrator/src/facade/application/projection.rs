@@ -3,8 +3,8 @@ use furica_executor::tasks::{TaskResult, TaskSnapshot};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-/// Public task result, shared by HTTP and embedded clients. Opaque model
-/// continuation and provider metadata never cross the presentation boundary.
+/// Project the public task result for the embedded client, omitting model
+/// continuation and provider metadata.
 pub fn task_view(id: Uuid, snapshot: &TaskSnapshot) -> Value {
     let result = match &snapshot.result {
         Some(TaskResult::Model(response)) => json!({"text": response.message.text()}),

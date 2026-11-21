@@ -14,8 +14,7 @@ pub(super) async fn receive(
         while let Some((sequence, messages)) = manager.pending_messages()? {
             store.receive(manager.delivery_id(), sequence, &messages)?;
             manager.acknowledge_messages(sequence).map_err(|_| {
-                Error::new(
-                    503,
+                Error::retryable(
                     "message_acknowledgement_failed",
                     "received messages could not be acknowledged by the runtime",
                 )

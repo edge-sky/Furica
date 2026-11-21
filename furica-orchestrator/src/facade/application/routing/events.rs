@@ -209,8 +209,7 @@ impl Orchestrator {
 }
 
 fn invalid_event() -> Error {
-    Error::new(
-        503,
+    Error::retryable(
         "invalid_event_decision",
         "router returned an invalid event decision",
     )

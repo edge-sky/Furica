@@ -1,55 +1,13 @@
-#![cfg(unix)]
 mod support;
+
+use furica_orchestrator::bootstrap::start_embedded;
 use serde_json::{Value, json};
-use std::{path::Path, process::Stdio, time::Duration};
+use std::time::Duration;
 use support::{config, internal_answer, write_answer};
-use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    process::{Child, Command},
-};
-
-async fn launch(directory: &Path, initialize: Option<&Path>) -> (Child, String) {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_furica-orchestrator"));
-    command
-        .arg(directory)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    if let Some(path) = initialize {
-        command.arg("--initialize").arg(path);
-    }
-    let mut child = command.spawn().unwrap();
-    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
-    let line = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    let address = line
-        .strip_prefix("furica-orchestrator listening on ")
-        .unwrap_or_else(|| panic!("orchestrator failed to start: {line}"));
-    (child, format!("http://{address}"))
-}
-
-async fn terminate(child: &mut Child) {
-    let status = std::process::Command::new("/bin/kill")
-        .arg("-TERM")
-        .arg(child.id().unwrap().to_string())
-        .status()
-        .unwrap();
-    assert!(status.success());
-    assert!(
-        tokio::time::timeout(Duration::from_secs(15), child.wait())
-            .await
-            .unwrap()
-            .unwrap()
-            .success()
-    );
-}
+use tokio::io::AsyncReadExt;
 
 #[tokio::test]
-async fn executable_bootstraps_real_adapter_saves_on_sigterm_and_restores_history() {
+async fn embedded_bootstrap_loads_adapter_and_restores_history_after_shutdown() {
     let dir = tempfile::tempdir().unwrap();
     let provider = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}/chat", provider.local_addr().unwrap());
@@ -102,18 +60,13 @@ async fn executable_bootstraps_real_adapter_saves_on_sigterm_and_restores_histor
             assert!(instructions.contains("简体中文"));
             assert!(instructions.contains("Asia/Shanghai"));
             assert!(!instructions.contains("{{"));
-            let body = concat!(
-                "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello from adapter\"},\"finish_reason\":null}]}\n\n",
-                "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
-                "data: [DONE]\n\n"
-            );
-            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            write_answer(&mut socket, "hello from adapter").await;
         }
     });
     let mut config = serde_json::to_value(config(dir.path())).unwrap();
     config["models"]["providers"][0]["base_url"] =
         json!(endpoint.trim_end_matches("/chat/completions"));
-    config["acp"]["command"] = json!("/usr/bin/false");
+    config["acp"] = Value::Null;
     let initial = dir.path().join("initial.json");
     std::fs::write(&initial, serde_json::to_vec(&config).unwrap()).unwrap();
     let data = dir.path().join("data");
@@ -124,45 +77,16 @@ async fn executable_bootstraps_real_adapter_saves_on_sigterm_and_restores_histor
         "system = 'Initial system {{language}} {{timezone}} {{workspace}}'",
     )
     .unwrap();
-    let (mut child, base) = launch(&data, Some(&initial)).await;
-    let duplicate = Command::new(env!("CARGO_BIN_EXE_furica-orchestrator"))
-        .arg(&data)
-        .kill_on_drop(true)
-        .output()
-        .await
-        .unwrap();
-    assert!(!duplicate.status.success());
-    assert!(
-        String::from_utf8(duplicate.stderr)
-            .unwrap()
-            .contains("orchestrator_data_in_use")
-    );
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let token = "t".repeat(32);
-    assert_eq!(
-        client
-            .post(format!("{base}/input"))
-            .bearer_auth(&token)
-            .json(&json!({"text":"hello"}))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        202
-    );
+    let orchestrator = start_embedded(data.clone(), Some(initial)).await.unwrap();
+    orchestrator.input("hello".into()).await.unwrap();
     let id = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let page: Value = client
-                .get(format!("{base}/sessions"))
-                .bearer_auth(&token)
-                .send()
-                .await
-                .unwrap()
-                .json()
+            let page = orchestrator
+                .page(None, "sessions".into(), 0, 50)
                 .await
                 .unwrap();
             if let Some(id) = page["items"][0]["id"].as_str() {
-                break id.to_owned();
+                break id.parse().unwrap();
             }
             tokio::task::yield_now().await;
         }
@@ -171,13 +95,8 @@ async fn executable_bootstraps_real_adapter_saves_on_sigterm_and_restores_histor
     .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let messages: Value = client
-                .get(format!("{base}/sessions/{id}/messages"))
-                .bearer_auth(&token)
-                .send()
-                .await
-                .unwrap()
-                .json()
+            let messages = orchestrator
+                .page(Some(id), "messages".into(), 0, 50)
                 .await
                 .unwrap();
             if messages.to_string().contains("hello from adapter") {
@@ -188,57 +107,42 @@ async fn executable_bootstraps_real_adapter_saves_on_sigterm_and_restores_histor
     })
     .await
     .unwrap();
-    terminate(&mut child).await;
+    orchestrator.shutdown().await.unwrap();
+    drop(orchestrator);
     std::fs::write(
         &prompt_file,
         "system = 'Edited system {{language}} {{timezone}} {{workspace}}'",
     )
     .unwrap();
-    let (mut restarted, base) = launch(&data, None).await;
-    let messages: Value = client
-        .get(format!("{base}/sessions/{id}/messages"))
-        .bearer_auth(&token)
-        .send()
-        .await
-        .unwrap()
-        .json()
+    let restarted = start_embedded(data.clone(), None).await.unwrap();
+    let messages = restarted
+        .page(Some(id), "messages".into(), 0, 50)
         .await
         .unwrap();
     assert!(messages.to_string().contains("hello from adapter"));
-    assert_eq!(
-        client
-            .post(format!("{base}/input"))
-            .bearer_auth(&token)
-            .json(&json!({"text":"hello again"}))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        202
-    );
+    restarted.input("hello again".into()).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), provider_task)
         .await
         .unwrap()
         .unwrap();
-    terminate(&mut restarted).await;
+    restarted.shutdown().await.unwrap();
     let context = furica_orchestrator::infrastructure::sqlite::SessionStore::new(
         data.join("configuration.sqlite3"),
         64 * 1024 * 1024,
     )
-    .context(id.parse().unwrap())
+    .context(id)
     .unwrap();
     context.validate().unwrap();
     assert_eq!(context.sessions.len(), 1);
 }
 
 #[tokio::test]
-async fn executable_starts_and_restores_records_without_any_model_or_agent() {
+async fn embedded_bootstrap_skips_the_prompt_without_a_model() {
     let dir = tempfile::tempdir().unwrap();
     let initial = dir.path().join("initial.json");
     std::fs::write(
         &initial,
         serde_json::to_vec(&json!({
-            "http": {"listen":"127.0.0.1:0", "token":"tttttttttttttttttttttttttttttttt"},
             "workspace": dir.path().join("workspace")
         }))
         .unwrap(),
@@ -252,45 +156,20 @@ async fn executable_starts_and_restores_records_without_any_model_or_agent() {
         "invalid prompt configuration",
     )
     .unwrap();
-    let (mut child, base) = launch(&data, Some(&initial)).await;
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let token = "t".repeat(32);
-    let health: Value = client
-        .get(format!("{base}/health"))
-        .bearer_auth(&token)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let orchestrator = start_embedded(data, Some(initial)).await.unwrap();
+    let health = orchestrator.health().await;
     assert_eq!(health["ready"], true);
     for capability in ["text_available", "acp_available", "voice_available"] {
         assert_eq!(health[capability], false);
     }
-    let response = client
-        .post(format!("{base}/input"))
-        .bearer_auth(&token)
-        .json(&json!({"text":"hello"}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 503);
+    let error = orchestrator.input("hello".into()).await.unwrap_err();
+    assert_eq!(error.code, "model_unavailable");
     assert_eq!(
-        response.json::<Value>().await.unwrap()["code"],
-        "model_unavailable"
+        orchestrator
+            .page(None, "sessions".into(), 0, 50)
+            .await
+            .unwrap()["total"],
+        0
     );
-    terminate(&mut child).await;
-    let (mut child, base) = launch(&data, None).await;
-    let restored: Value = client
-        .get(format!("{base}/sessions"))
-        .bearer_auth(&token)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(restored["total"], 0);
-    terminate(&mut child).await;
+    orchestrator.shutdown().await.unwrap();
 }

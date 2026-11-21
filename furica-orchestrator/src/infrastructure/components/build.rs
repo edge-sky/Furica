@@ -242,7 +242,6 @@ pub async fn assemble(config: &OrchestratorConfig, instructions: String) -> Resu
             .map_err(|_| Error::config())?
             .map_err(|_| {
                 Error::new(
-                    400,
                     "invalid_vad_model",
                     "built-in Silero model could not be loaded",
                 )

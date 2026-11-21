@@ -52,7 +52,7 @@ impl VadSettings {
             ),
         ] {
             if !valid {
-                return Err(Error::new(400, "invalid_vad", message).with_field(field));
+                return Err(Error::new("invalid_vad", message).with_field(field));
             }
         }
         Ok(())

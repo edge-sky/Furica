@@ -14,7 +14,6 @@ impl Orchestrator {
         self.accepting()?;
         if owner.trim().is_empty() || owner.len() > 128 {
             return Err(Error::new(
-                400,
                 "invalid_owner",
                 "owner must contain 1–128 bytes",
             ));
@@ -23,15 +22,13 @@ impl Orchestrator {
         self.usable(&state)?;
         if state.voice.is_some() {
             return Err(Error::new(
-                409,
                 "voice_occupied",
                 "another voice channel is active",
             ));
         }
         let components = self.components.current();
         if !components.voice_available() {
-            return Err(Error::new(
-                503,
+            return Err(Error::retryable(
                 "voice_unavailable",
                 "speech capabilities are not configured",
             ));
@@ -195,7 +192,7 @@ impl Orchestrator {
         let model = components
             .tts
             .clone()
-            .ok_or_else(|| Error::new(503, "voice_unavailable", "TTS is unavailable"))?;
+            .ok_or_else(|| Error::retryable("voice_unavailable", "TTS is unavailable"))?;
         let limits = &components.config.limits;
         self.submit_routed_task_locked(
             TaskRequest::Synthesize {

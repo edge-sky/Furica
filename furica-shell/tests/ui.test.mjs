@@ -158,7 +158,7 @@ const choose = (control, value) => { control.value = value; control.onchange(); 
 
 test("provider presets initialize independent editable drafts and preserve existing model selections", async () => {
   const reference = { provider: "existing", model: "general" };
-  let saved = { http: { token: "TOKEN" }, workspace: "/workspace", models: {
+  let saved = { workspace: "/workspace", models: {
     providers: [{ id: "existing", name: "Existing", base_url: "https://provider.example/v1", protocol: "openai_compatible", api_key: "EXISTING_KEY", models: [{ id: "general" }] }],
     default: reference, overrides: { route: reference },
   }, speech: null };
@@ -217,7 +217,7 @@ test("provider presets initialize independent editable drafts and preserve exist
 });
 
 test("provider/model forms keep activation explicit and save default and purpose references", async () => {
-  let saved = { http: { token: "TOKEN" }, workspace: "/workspace", models: { providers: [], default: null, overrides: {} }, speech: null };
+  let saved = { workspace: "/workspace", models: { providers: [], default: null, overrides: {} }, speech: null };
   const ui = await page((op, args) => {
     if (op === "configuration") return saved;
     if (op === "configuration_save") saved = JSON.parse(JSON.stringify(args.configuration));
@@ -265,7 +265,7 @@ test("provider/model forms keep activation explicit and save default and purpose
 });
 
 test("speech forms independently configure local STT and cloud TTS with built-in VAD", async () => {
-  let saved = { http: { token: "TOKEN" }, workspace: "/workspace", speech: null };
+  let saved = { workspace: "/workspace", speech: null };
   const ui = await page((op, args) => {
     if (op === "configuration") return saved;
     if (op === "configuration_save") saved = JSON.parse(JSON.stringify(args.configuration));
@@ -294,7 +294,7 @@ test("speech forms independently configure local STT and cloud TTS with built-in
 
 test("system path selection saves absolute paths, preserves drafts on cancel/error, and keeps ACP parameters", async () => {
   let saved = {
-    http: { token: "TOKEN" }, workspace: "/old workspace", speech: null,
+    workspace: "/old workspace", speech: null,
     acp: { command: "/old/agent", agent_id: "my-agent", args: ["--stdio"], auth_method: null },
     limits: { max_runs: 3 },
   };
@@ -305,34 +305,33 @@ test("system path selection saves absolute paths, preserves drafts on cancel/err
     return null;
   }, () => { if (selected instanceof Error) throw selected; return selected; });
   await ui.get("settings").onclick();
-  let paths = ui.get("runtime-paths").children;
-  assert.equal(labelControl(paths[0], "工作区文件夹").readOnly, true);
-  assert.equal(labelControl(paths[2], "ACP 可执行文件").readOnly, true);
+  const paths = ui.get("runtime-paths");
+  assert.equal(labelControl(paths, "工作区文件夹").readOnly, true);
+  assert.equal(labelControl(paths, "ACP 可执行文件").readOnly, true);
   assert.ok(!("workspace" in JSON.parse(ui.get("config").value)));
   assert.ok(!("command" in JSON.parse(ui.get("config").value).acp));
-  await namedButton(paths[0], "选择文件夹…").onclick();
-  assert.equal(labelControl(paths[0], "工作区文件夹").value, selected);
+  await namedButton(paths, "选择文件夹…").onclick();
+  assert.equal(labelControl(paths, "工作区文件夹").value, selected);
   assert.equal(saved.workspace, "/old workspace", "selection must not apply the configuration");
   const folderCall = ui.calls.find((c) => c.command === "select_local_path");
   assert.equal(folderCall.args.directory, true);
   assert.equal(folderCall.args.current, "/old workspace");
   selected = null;
-  await namedButton(paths[0], "选择文件夹…").onclick();
-  assert.equal(labelControl(paths[0], "工作区文件夹").value, "/Users/测试/工作 空间");
+  await namedButton(paths, "选择文件夹…").onclick();
+  assert.equal(labelControl(paths, "工作区文件夹").value, "/Users/测试/工作 空间");
   selected = new Error("无法打开系统选择器");
-  await namedButton(paths[2], "选择文件…").onclick();
-  assert.equal(labelControl(paths[2], "ACP 可执行文件").value, "/old/agent");
+  await namedButton(paths, "选择文件…").onclick();
+  assert.equal(labelControl(paths, "ACP 可执行文件").value, "/old/agent");
   assert.match(ui.get("error").textContent, /无法打开系统选择器/);
   selected = "/Applications/Agent Tools/agent";
-  await namedButton(paths[2], "选择文件…").onclick();
+  await namedButton(paths, "选择文件…").onclick();
   assert.equal(ui.calls.filter((c) => c.command === "select_local_path").at(-1).args.directory, false);
   await ui.get("config-save").onclick();
   assert.equal(saved.workspace, "/Users/测试/工作 空间");
   assert.deepEqual(saved.acp, { command: selected, agent_id: "my-agent", args: ["--stdio"], auth_method: null });
   assert.deepEqual(saved.limits, { max_runs: 3 });
-  paths = ui.get("runtime-paths").children;
-  assert.equal(labelControl(paths[0], "工作区文件夹").value, saved.workspace);
-  assert.equal(labelControl(paths[2], "ACP 可执行文件").value, saved.acp.command);
+  assert.equal(labelControl(paths, "工作区文件夹").value, saved.workspace);
+  assert.equal(labelControl(paths, "ACP 可执行文件").value, saved.acp.command);
   const draft = JSON.parse(ui.get("config").value);
   draft.workspace = "/typed/path";
   edit(ui.get("config"), JSON.stringify(draft));
@@ -460,7 +459,7 @@ const fieldFeedback = (root, label) => {
 };
 
 test("missing provider and speech fields block save with local text and preserve drafts", async () => {
-  let saved = { http: {}, workspace: "/workspace", speech: null };
+  let saved = { workspace: "/workspace", speech: null };
   const ui = await page((op, args) => {
     if (op === "configuration") return saved;
     if (op === "configuration_save") saved = JSON.parse(JSON.stringify(args.configuration));
@@ -485,13 +484,13 @@ test("missing provider and speech fields block save with local text and preserve
   assert.equal(saved.models.providers[0].api_key, "direct-private-key");
   assert.equal(saved.models.default, null);
   assert.equal(saved.speech.stt, null);
-  assert.equal(saved.http.token, "");
+  assert.equal(Object.hasOwn(saved, "http"), false);
   assert.ok(!JSON.stringify(saved).includes("_env"));
   assert.equal(ui.get("config-feedback").textContent, "已保存并应用。");
 });
 
 test("backend field failures stay beside their provider and keep unsaved text", async () => {
-  const saved = { http: {}, workspace: "/workspace", models: { providers: [
+  const saved = { workspace: "/workspace", models: { providers: [
     { id: "main", name: "Main", base_url: "https://provider.example/v1", protocol: "openai_compatible", api_key: "direct-key", models: [{ id: "model" }] },
   ], default: null, overrides: {} } };
   const ui = await page((op) => {
@@ -510,7 +509,7 @@ test("backend field failures stay beside their provider and keep unsaved text", 
 });
 
 test("advanced JSON problems are shown in their editor without a global banner", async () => {
-  const ui = await page((op) => op === "configuration" ? { http: {}, workspace: "/workspace" } : null);
+  const ui = await page((op) => op === "configuration" ? { workspace: "/workspace" } : null);
   await ui.get("settings").onclick();
   ui.get("config").value = "{";
   await ui.get("config-save").onclick();

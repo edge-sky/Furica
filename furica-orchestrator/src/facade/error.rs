@@ -1,8 +1,6 @@
 #[derive(Debug, thiserror::Error, serde::Serialize)]
 #[error("{message}")]
 pub struct Error {
-    #[serde(skip)]
-    pub status: u16,
     pub code: &'static str,
     pub message: &'static str,
     pub retryable: bool,
@@ -11,19 +9,23 @@ pub struct Error {
 }
 
 impl Error {
-    pub const fn new(status: u16, code: &'static str, message: &'static str) -> Self {
+    pub const fn new(code: &'static str, message: &'static str) -> Self {
         Self {
-            status,
             code,
             message,
-            retryable: status == 429 || status == 503,
+            retryable: false,
             field: None,
         }
+    }
+    pub(crate) const fn retryable(code: &'static str, message: &'static str) -> Self {
+        let mut error = Self::new(code, message);
+        error.retryable = true;
+        error
     }
     pub fn configuration(field: impl Into<String>, message: &'static str) -> Self {
         Self {
             field: Some(field.into()),
-            ..Self::new(400, "invalid_configuration", message)
+            ..Self::new("invalid_configuration", message)
         }
     }
     pub fn with_field(mut self, field: impl Into<String>) -> Self {
@@ -31,18 +33,16 @@ impl Error {
         self
     }
     pub const fn storage() -> Self {
-        Self::new(503, "storage_failed", "persistent storage is unavailable")
+        Self::retryable("storage_failed", "persistent storage is unavailable")
     }
     pub const fn config() -> Self {
         Self::new(
-            400,
             "invalid_configuration",
             "configuration is invalid or incomplete",
         )
     }
     pub const fn conflict() -> Self {
         Self::new(
-            409,
             "interaction_conflict",
             "interaction is occupied or task state has changed",
         )
@@ -53,20 +53,14 @@ impl From<furica_executor::Error> for Error {
     fn from(error: furica_executor::Error) -> Self {
         use furica_executor::Error::*;
         match error {
-            NotFound(_) => Self::new(404, "not_found", "resource does not exist"),
-            Busy(_) => Self::new(
-                429,
-                "backpressure",
-                "bounded input queue or resource is full",
-            ),
-            Timeout(_) => Self::new(504, "runtime_timeout", "runtime operation timed out"),
-            Config(_) | Audio(_) | Json(_) => Self::new(
-                400,
-                "invalid_input",
-                "input violates the capability contract",
-            ),
+            NotFound(_) => Self::new("not_found", "resource does not exist"),
+            Busy(_) => Self::retryable("backpressure", "bounded input queue or resource is full"),
+            Timeout(_) => Self::new("runtime_timeout", "runtime operation timed out"),
+            Config(_) | Audio(_) | Json(_) => {
+                Self::new("invalid_input", "input violates the capability contract")
+            }
             State(_) => Self::conflict(),
-            _ => Self::new(503, "runtime_failed", "capability operation failed"),
+            _ => Self::retryable("runtime_failed", "capability operation failed"),
         }
     }
 }

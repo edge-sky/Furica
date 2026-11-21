@@ -59,7 +59,7 @@ impl SessionStore {
             .optional()
             .map_err(|_| Error::storage())?;
         let (state, result, error) =
-            row.ok_or_else(|| Error::new(404, "not_found", "task does not exist"))?;
+            row.ok_or_else(|| Error::new("not_found", "task does not exist"))?;
         Ok(furica_executor::tasks::TaskSnapshot {
             state: serde_json::from_value(json!(state)).map_err(|_| Error::storage())?,
             result: result
@@ -173,11 +173,7 @@ impl SessionStore {
             return if previous == document {
                 Ok(())
             } else {
-                Err(Error::new(
-                    409,
-                    "invalid_delivery",
-                    "conflicting task record",
-                ))
+                Err(Error::new("invalid_delivery", "conflicting task record"))
             };
         }
         let last: u64 = db
@@ -188,11 +184,7 @@ impl SessionStore {
             )
             .map_err(|_| Error::storage())?;
         if last.checked_add(1) != Some(sequence) {
-            return Err(Error::new(
-                409,
-                "invalid_delivery",
-                "out of order task record",
-            ));
+            return Err(Error::new("invalid_delivery", "out of order task record"));
         }
         db.execute(
             "INSERT INTO task_records(task_id,sequence,document) VALUES(?1,?2,?3)",

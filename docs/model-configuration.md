@@ -60,8 +60,8 @@ STT/TTS、ACP 或其他运行参数变更，以及显式 reload，仍走整体�
 `isolation_scope` 已取消。Orchestrator 从供应商 ID、协议、地址、模型和协议设置自动形成续接来源；密钥不进入来源标识。
 历史通用消息保留，跨模型时移除不兼容的协议专属续接数据及依赖它的推理摘要。Executor 和适配器继续校验来源。
 
-配置持久化使用结构化 SQLite 表，直接映射现有配置类型。版本 4 的 JSON 字段配置在首次打开时事务迁移为版本 5；
-仅接受 `models.providers`、明文 `api_key` 和 HTTP `token` 结构，更早的单模型或环境变量引用配置不兼容。会话与任务表不迁移、不删除。
+配置持久化使用结构化 SQLite 表，直接映射现有配置类型。版本 4 与 5 的数据库在首次打开时事务迁移为版本 6，移除旧服务配置并保留会话与任务表。
+这里的模型配置使用 `models.providers` 和明文 `api_key`。
 
 本地能力通过 `furica_local::onnx::load_file/load_bytes` 共用 CPU Session 加载。VAD 和 SenseVoice 已接入；本地 TTS 预留此入口，当前没有可激活的具体实现。
 

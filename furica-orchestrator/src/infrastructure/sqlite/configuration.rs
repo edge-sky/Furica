@@ -7,7 +7,7 @@ mod speech;
 
 use crate::{
     Error, Result,
-    configuration::application::{HttpConfig, OrchestratorConfig, RuntimeLimits},
+    configuration::application::{OrchestratorConfig, RuntimeLimits},
 };
 use rusqlite::{Connection, Row, params, types::FromSql};
 use std::path::{Path, PathBuf};
@@ -39,9 +39,8 @@ impl ConfigStore {
         let version: u32 = tx
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .map_err(|_| Error::storage())?;
-        if !matches!(version, 0 | 4 | schema::VERSION) {
-            return Err(Error::new(
-                503,
+        if !matches!(version, 0 | 4 | 5 | schema::VERSION) {
+            return Err(Error::retryable(
                 "unsupported_database",
                 "database schema is incompatible with this orchestrator",
             ));
@@ -54,8 +53,6 @@ impl ConfigStore {
             }
             schema::create_tables(&tx)?;
             super::sessions::create_tables(&tx)?;
-            tx.pragma_update(None, "user_version", schema::VERSION)
-                .map_err(|_| Error::storage())?;
         } else if version == 4 {
             // Validate before changing the schema. DDL, data and version commit together.
             let config = if initialized(&tx)? {
@@ -72,8 +69,8 @@ impl ConfigStore {
             if let Some(config) = config {
                 write_config(&tx, &config)?;
             }
-            tx.pragma_update(None, "user_version", schema::VERSION)
-                .map_err(|_| Error::storage())?;
+        } else if version == 5 {
+            schema::migrate_v5(&tx)?;
         }
         let config = match (initialized(&tx)?, initial) {
             (true, Some(_)) => {
@@ -87,13 +84,16 @@ impl ConfigStore {
             }
             (false, None) => {
                 return Err(Error::new(
-                    400,
                     "initialization_required",
                     "first startup requires an initialization configuration",
                 ));
             }
         };
         config.validate()?;
+        if version != schema::VERSION {
+            tx.pragma_update(None, "user_version", schema::VERSION)
+                .map_err(|_| Error::storage())?;
+        }
         tx.commit().map_err(|_| Error::storage())?;
         Ok((store, config))
     }
@@ -123,7 +123,6 @@ impl ConfigStore {
 
 fn already_initialized() -> Error {
     Error::new(
-        409,
         "already_initialized",
         "initialization cannot overwrite existing configuration",
     )
@@ -140,14 +139,12 @@ fn write_config(db: &Connection, config: &OrchestratorConfig) -> Result<()> {
     let l = &config.limits;
     db.execute(
         "INSERT INTO host_configuration(
-            id,http_listen,http_token,workspace,channel_capacity,inference_timeout_ms,
+            id,workspace,channel_capacity,inference_timeout_ms,
             max_history_messages,max_context_bytes,max_output_tokens,max_utterance_ms,
             max_generated_audio_ms,max_acp_sessions,max_runs,question_timeout_ms,
             heartbeat_timeout_ms,upload_retry_limit,upload_retry_window_ms,context_max_bytes
-        ) VALUES(1,?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+        ) VALUES(1,?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
         params![
-            config.http.listen.to_string(),
-            config.http.token,
             path_text(&config.workspace)?,
             l.channel_capacity,
             l.inference_timeout_ms,
@@ -166,13 +163,6 @@ fn write_config(db: &Connection, config: &OrchestratorConfig) -> Result<()> {
         ],
     )
     .map_err(|_| Error::storage())?;
-    for (position, origin) in config.http.allowed_origins.iter().enumerate() {
-        db.execute(
-            "INSERT INTO configuration_origins(position,origin) VALUES(?1,?2)",
-            params![position, origin],
-        )
-        .map_err(|_| Error::storage())?;
-    }
     models::write(db, &config.models)?;
     speech::write(db, config.speech.as_ref())?;
     acp::write(db, config.acp.as_ref())
@@ -188,16 +178,6 @@ fn read_config(db: &Connection) -> Result<OrchestratorConfig> {
         .map_err(|_| Error::storage())?
         .ok_or_else(Error::config)?;
     let config = OrchestratorConfig {
-        http: HttpConfig {
-            listen: column::<String>(row, "http_listen")?
-                .parse()
-                .map_err(|_| Error::config())?,
-            token: column(row, "http_token")?,
-            allowed_origins: read_strings(
-                db,
-                "SELECT origin FROM configuration_origins ORDER BY position",
-            )?,
-        },
         workspace: column::<String>(row, "workspace")?.into(),
         models: models::read(db)?,
         speech: speech::read(db)?,

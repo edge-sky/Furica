@@ -4,15 +4,11 @@ use super::*;
 impl Orchestrator {
     pub async fn update_configuration(self: &Arc<Self>, config: OrchestratorConfig) -> Result<()> {
         let orchestrator = self.clone();
-        // A disconnected HTTP caller must not abandon a partially stopped runtime.
+        // Finish applying the configuration even if the caller stops waiting.
         tokio::spawn(async move { orchestrator.apply_configuration(Some(config)).await })
             .await
             .map_err(|_| {
-                Error::new(
-                    503,
-                    "configuration_update_failed",
-                    "configuration worker failed",
-                )
+                Error::retryable("configuration_update_failed", "configuration worker failed")
             })?
     }
 
@@ -21,11 +17,7 @@ impl Orchestrator {
         tokio::spawn(async move { orchestrator.apply_configuration(None).await })
             .await
             .map_err(|_| {
-                Error::new(
-                    503,
-                    "configuration_update_failed",
-                    "configuration worker failed",
-                )
+                Error::retryable("configuration_update_failed", "configuration worker failed")
             })?
     }
 
@@ -39,8 +31,7 @@ impl Orchestrator {
     async fn apply_configuration(&self, supplied: Option<OrchestratorConfig>) -> Result<()> {
         let _update = self.components.update_lock.lock().await;
         if self.stopped.load(Ordering::Acquire) {
-            return Err(Error::new(
-                503,
+            return Err(Error::retryable(
                 "orchestrator_not_ready",
                 "orchestrator has stopped",
             ));
@@ -94,22 +85,7 @@ impl Orchestrator {
     fn check_startup_configuration(&self, candidate: &OrchestratorConfig) -> Result<()> {
         let current = self.components.current();
         let active = &current.config;
-        let changed = if active.http.listen != candidate.http.listen {
-            Some((
-                "http.listen",
-                "修改此启动配置需要重启，请恢复当前值后保存其他设置。",
-            ))
-        } else if active.http.token != candidate.http.token {
-            Some((
-                "http.token",
-                "修改此启动配置需要重启，请恢复当前值后保存其他设置。",
-            ))
-        } else if active.http.allowed_origins != candidate.http.allowed_origins {
-            Some((
-                "http.allowed_origins",
-                "修改此启动配置需要重启，请恢复当前值后保存其他设置。",
-            ))
-        } else if active.workspace != candidate.workspace {
+        let changed = if active.workspace != candidate.workspace {
             Some((
                 "workspace",
                 "修改此启动配置需要重启，请恢复当前值后保存其他设置。",
@@ -129,7 +105,7 @@ impl Orchestrator {
         };
         match changed {
             Some((field, message)) => {
-                Err(Error::new(409, "restart_required", message).with_field(field))
+                Err(Error::new("restart_required", message).with_field(field))
             }
             None => Ok(()),
         }

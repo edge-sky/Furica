@@ -17,7 +17,12 @@ pub(super) fn read_config(db: &Connection) -> Result<OrchestratorConfig> {
         let (key, value) = row.map_err(|_| Error::storage())?;
         if matches!(
             key.as_str(),
-            "instructions" | "limits.connect_timeout_ms" | "limits.idle_timeout_ms"
+            "instructions"
+                | "limits.connect_timeout_ms"
+                | "limits.idle_timeout_ms"
+                | "http.listen"
+                | "http.token"
+                | "http.allowed_origins"
         ) {
             continue;
         }

@@ -115,14 +115,14 @@ impl ShellState {
             // Release physical resources before waiting on Orchestrator's backend cleanup.
             drop(audio);
             // Orchestrator cancellation already owns channel teardown (including hot reload).
-            // Re-entering close while it is updating would report a spurious 503.
+            // Re-entering close during an update would report an unrelated error.
             let cleanup = if closed.is_cancelled() {
                 Ok(())
             } else {
                 orchestrator.close_voice(id, &token).await
             };
             let cleanup = match cleanup {
-                Err(error) if error.status == 410 => Ok(()),
+                Err(error) if error.code == "voice_closed" => Ok(()),
                 other => other.map_err(orchestrator_error),
             };
             if let Err(error) = &outcome {
@@ -162,7 +162,7 @@ async fn capture(
                     break;
                 }
                 Err(error)
-                    if error.status == 429
+                    if error.code == "backpressure"
                         && retries < config.limits.upload_retry_limit
                         && start.elapsed()
                             < Duration::from_millis(config.limits.upload_retry_window_ms) =>

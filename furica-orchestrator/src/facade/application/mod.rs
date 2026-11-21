@@ -186,8 +186,7 @@ impl Orchestrator {
     }
     fn accepting(&self) -> Result<()> {
         if self.updating.load(Ordering::Acquire) || self.stopped.load(Ordering::Acquire) {
-            return Err(Error::new(
-                503,
+            return Err(Error::retryable(
                 "orchestrator_not_ready",
                 "orchestrator is updating or stopped",
             ));
@@ -198,8 +197,7 @@ impl Orchestrator {
     fn usable(&self, state: &OrchestratorState) -> Result<()> {
         self.accepting()?;
         if !state.ready || !self.storage_healthy.load(Ordering::Acquire) {
-            return Err(Error::new(
-                503,
+            return Err(Error::retryable(
                 "orchestrator_not_ready",
                 "orchestrator runtime or persistent storage is unavailable",
             ));

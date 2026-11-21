@@ -9,12 +9,11 @@ pub use voice::VadSettings;
 
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
-use std::{net::SocketAddr, path::PathBuf, time::Duration};
+use std::{path::PathBuf, time::Duration};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OrchestratorConfig {
-    pub http: HttpConfig,
     pub workspace: PathBuf,
     #[serde(default)]
     pub models: ModelsConfig,
@@ -22,17 +21,6 @@ pub struct OrchestratorConfig {
     pub acp: Option<AcpConfig>,
     #[serde(default)]
     pub limits: RuntimeLimits,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HttpConfig {
-    #[serde(default = "default_listen")]
-    pub listen: SocketAddr,
-    #[serde(default)]
-    pub token: String,
-    #[serde(default)]
-    pub allowed_origins: Vec<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -144,9 +132,6 @@ impl Default for RuntimeLimits {
     }
 }
 
-fn default_listen() -> SocketAddr {
-    SocketAddr::from(([127, 0, 0, 1], 8765))
-}
 fn default_token_field() -> String {
     "max_completion_tokens".into()
 }
@@ -179,7 +164,7 @@ fn provider_endpoint(value: &str, websocket: bool) -> bool {
     if !present(value) || value.contains('#') {
         return false;
     }
-    let Ok(uri) = value.parse::<hyper::Uri>() else {
+    let Ok(uri) = value.parse::<http::Uri>() else {
         return false;
     };
     let Some(authority) = uri.authority() else {
@@ -212,18 +197,6 @@ impl OrchestratorConfig {
             question_timeout: Duration::from_millis(self.limits.question_timeout_ms),
         }
     }
-}
-
-fn valid_origin(value: &str) -> bool {
-    let Some((scheme, authority)) = value.split_once("://") else {
-        return false;
-    };
-    matches!(scheme, "http" | "https")
-        && !authority.is_empty()
-        && authority.len() <= 512
-        && !authority
-            .chars()
-            .any(|c| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '@' | '*'))
 }
 
 fn timeout(value: u64) -> bool {

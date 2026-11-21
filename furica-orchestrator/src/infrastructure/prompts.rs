@@ -5,7 +5,6 @@ use std::{io::Read, path::Path};
 pub fn load_system(data_dir: &Path, workspace: &Path, max_bytes: usize) -> Result<String> {
     let invalid = || {
         Error::new(
-            400,
             "invalid_system_prompt",
             "system-prompt.toml must contain exactly one string key named system",
         )
@@ -14,7 +13,6 @@ pub fn load_system(data_dir: &Path, workspace: &Path, max_bytes: usize) -> Resul
     std::fs::File::open(data_dir.join("system-prompt.toml"))
         .map_err(|_| {
             Error::new(
-                400,
                 "system_prompt_unavailable",
                 "could not read system-prompt.toml from the orchestrator data directory",
             )
@@ -24,7 +22,6 @@ pub fn load_system(data_dir: &Path, workspace: &Path, max_bytes: usize) -> Resul
         .map_err(|_| invalid())?;
     if bytes.len() > 1024 * 1024 {
         return Err(Error::new(
-            413,
             "system_prompt_too_large",
             "system-prompt.toml exceeds 1 MiB",
         ));

@@ -68,7 +68,6 @@ impl SessionStore {
         }
         if Some(sequence) != previous.map_or(Some(1), |(last, _)| last.checked_add(1)) {
             return Err(Error::new(
-                409,
                 "invalid_delivery",
                 "message delivery is conflicting or out of order",
             ));
@@ -111,7 +110,6 @@ impl SessionStore {
         }
         if bytes > self.max_context_bytes {
             return Err(Error::new(
-                413,
                 "context_too_large",
                 "conversation context exceeds its configured limit",
             ));
@@ -161,7 +159,7 @@ impl SessionStore {
             "runs" => "runs",
             "tool-calls" => "tool_calls",
             "questions" => "questions",
-            _ => return Err(Error::new(404, "not_found", "resource does not exist")),
+            _ => return Err(Error::new("not_found", "resource does not exist")),
         };
         let mut db = super::connection(&self.path, false)?;
         let tx = db.transaction().map_err(|_| Error::storage())?;
@@ -216,10 +214,8 @@ fn read_session(db: &Connection, id: Uuid) -> Result<Session> {
         )
         .optional()
         .map_err(|_| Error::storage())?;
-    serde_json::from_str(
-        &value.ok_or_else(|| Error::new(404, "not_found", "session does not exist"))?,
-    )
-    .map_err(|_| Error::storage())
+    serde_json::from_str(&value.ok_or_else(|| Error::new("not_found", "session does not exist"))?)
+        .map_err(|_| Error::storage())
 }
 fn read_records<T: DeserializeOwned>(db: &Connection, table: &str, id: Uuid) -> Result<Vec<T>> {
     let mut stmt = db
@@ -266,7 +262,6 @@ fn write_event(db: &Connection, event: &SessionEvent) -> Result<()> {
         }
         SessionEvent::QuestionChanged(v) => write_record(db, "questions", v.id, v.session_id, 0, v),
         _ => Err(Error::new(
-            400,
             "invalid_delivery",
             "transient notifications cannot be persisted as business messages",
         )),

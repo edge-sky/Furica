@@ -1,4 +1,3 @@
-use crate::facade::constant_eq;
 use crate::infrastructure::audio::AudioReceiver;
 use crate::{Error, Result};
 use std::time::Duration;
@@ -46,7 +45,6 @@ impl VoiceLease {
         }
         if !constant_eq(token.as_bytes(), self.token.as_bytes()) {
             return Err(Error::new(
-                401,
                 "invalid_voice_token",
                 "voice ownership credential is invalid",
             ));
@@ -57,7 +55,6 @@ impl VoiceLease {
     pub fn check(&self, sequence: u64, pcm: &[u8]) -> Result<bool> {
         if pcm.is_empty() || !pcm.len().is_multiple_of(2) || pcm.len() > 6400 {
             return Err(Error::new(
-                if pcm.len() > 6400 { 413 } else { 400 },
                 "invalid_pcm",
                 "expected 1–3200 mono PCM16 little-endian samples",
             ));
@@ -69,7 +66,6 @@ impl VoiceLease {
                 Ok(true)
             } else {
                 Err(Error::new(
-                    409,
                     "batch_conflict",
                     "accepted sequence has different audio",
                 ))
@@ -80,24 +76,18 @@ impl VoiceLease {
             && bytes != pcm
         {
             return Err(Error::new(
-                409,
                 "batch_conflict",
                 "retried sequence has different audio",
             ));
         }
         if sequence != self.next_sequence {
             return Err(Error::new(
-                409,
                 "sequence_gap",
                 "upload must use the next sequence",
             ));
         }
         if sequence == u64::MAX {
-            return Err(Error::new(
-                409,
-                "sequence_exhausted",
-                "reopen the voice channel",
-            ));
+            return Err(Error::new("sequence_exhausted", "reopen the voice channel"));
         }
         Ok(false)
     }
@@ -127,6 +117,14 @@ impl VoiceLease {
     }
 }
 
+fn constant_eq(a: &[u8], b: &[u8]) -> bool {
+    let mut difference = a.len() ^ b.len();
+    for i in 0..a.len().max(b.len()) {
+        difference |= usize::from(a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0));
+    }
+    difference == 0
+}
+
 pub fn gone() -> Error {
-    Error::new(410, "voice_closed", "voice channel is no longer active")
+    Error::new("voice_closed", "voice channel is no longer active")
 }

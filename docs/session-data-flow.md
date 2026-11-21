@@ -35,14 +35,14 @@ Executor 未交付队列在内存中，进程异常退出前尚未提交的输�
 
 音频继续使用 `PlaybackChunk`，依赖 item_id、content_index、generation 与播放位置组织。
 Orchestrator 转发音频并回传实际播放进度；本次数据库边界重构不增加音频存档或断点续传。
-`subscribe()` 广播和 HTTP SSE 仅作 UI 通知，滞后后查询 Orchestrator 数据库。
+`subscribe()` 广播由 Shell 转发给 UI，事件滞后后查询 Orchestrator 数据库。
 
 ## 数据库组织与恢复
 
 Orchestrator 的 `infrastructure/sqlite/sessions.rs` 按 sessions、messages、acp_sessions、runs、tool_calls、questions
-组织完整实体；HTTP 列表按需分页查询，items 和 total 来自同一读事务。
-查询前接收当前 Executor 已产生的消息，模型原始 continuation 不进入 HTTP 消息投影。
-`Orchestrator::query` 仅作显式诊断/导出，HTTP 不依赖全量导出。
+组织完整实体，历史列表按需分页查询，items 和 total 来自同一读事务。
+查询前接收当前 Executor 已产生的消息，模型原始 continuation 不进入页面消息投影。
+`Orchestrator::query` 用于显式诊断或导出。
 
 数据库格式为版本 4，拒绝历史版本，不做旧 snapshot 或 sessions.json 迁移。
 启动逐会话加载并校验，Executor 将未完成 Run 标记 Interrupted、连接标记 Disconnected、待回答问题取消，

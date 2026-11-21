@@ -31,7 +31,7 @@ async fn start(
         Ok(orchestrator) => Ok(orchestrator),
         Err(error) if error.code == "initialization_required" => {
             let path = directory.join("shell-initial.json");
-            let config = serde_json::json!({"http":{},"workspace":directory.join("workspace")});
+            let config = serde_json::json!({"workspace":directory.join("workspace")});
             std::fs::write(&path, serde_json::to_vec_pretty(&config)?)?;
             Ok(furica_orchestrator::bootstrap::start_embedded(directory, Some(path)).await?)
         }

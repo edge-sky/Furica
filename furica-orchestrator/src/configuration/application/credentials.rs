@@ -2,5 +2,5 @@
 pub fn valid(value: &str) -> bool {
     !value.trim().is_empty()
         && value.len() <= 8192
-        && value.parse::<hyper::header::HeaderValue>().is_ok()
+        && value.parse::<http::header::HeaderValue>().is_ok()
 }

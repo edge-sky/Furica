@@ -54,4 +54,4 @@ gating and connection buffers have been removed. All model execution uses task
 requests; no compatibility aliases are exported.
 
 See [Orchestrator / Executor task boundary](../docs/orchestrator-executor-task-refactor.md) for Orchestrator routing,
-HTTP entry points and persistence responsibilities.
+embedded calls and persistence responsibilities.

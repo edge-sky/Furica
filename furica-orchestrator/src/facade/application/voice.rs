@@ -131,8 +131,7 @@ impl Orchestrator {
                         .await?;
                     Err(gone())
                 } else {
-                    Err(Error::new(
-                        429,
+                    Err(Error::retryable(
                         "backpressure",
                         "retry only this batch within the configured budget",
                     ))
@@ -157,13 +156,10 @@ impl Orchestrator {
         let mut state = self.state.lock().await;
         let lease = state.voice.as_mut().ok_or_else(gone)?;
         self.authorize_voice(lease, id, token)?;
-        let receiver = lease.receiver.take().ok_or_else(|| {
-            Error::new(
-                409,
-                "download_claimed",
-                "voice audio already has a consumer",
-            )
-        })?;
+        let receiver = lease
+            .receiver
+            .take()
+            .ok_or_else(|| Error::new("download_claimed", "voice audio already has a consumer"))?;
         Ok((
             receiver,
             self.routing.playback.subscribe(),
@@ -181,7 +177,7 @@ impl Orchestrator {
         let state = self.state.lock().await;
         self.authorize_voice(state.voice.as_ref().ok_or_else(gone)?, id, token)?;
         let task_id = Uuid::parse_str(&position.item_id)
-            .map_err(|_| Error::new(400, "invalid_playback", "invalid task audio item"))?;
+            .map_err(|_| Error::new("invalid_playback", "invalid task audio item"))?;
         if self.speech_progress(task_id, generation, &position).await? == Some(false)
             || generation != self.routing.playback.borrow().generation
         {

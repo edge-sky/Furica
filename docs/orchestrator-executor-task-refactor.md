@@ -16,15 +16,15 @@ Orchestrator 的 `facade/application/routing` 负责判断上下文、Session �
 
 ## 接口
 
-- `Orchestrator::input(text)` / `POST /input`：不携带 Session；完成归属与接收记录后返回，回复通过事件交付。
-- `Orchestrator::open_voice_input(owner)` / `POST /voice`（省略 session_id）：不预绑定 Session 的语音通道。
-- `GET /tasks`、`GET /tasks/{id}`：任务记录与状态查询。
-- `POST /tasks/{id}/cancel`、`POST /tasks/{id}/steering`：取消或补充指令；Steering 的请求体为 `{ "text": "补充内容" }`。
-- `DELETE /tasks/{id}`：释放仍在缓存中的终态任务；持久化记录保留。缓存满时 Executor 自动淘汰最早的终态快照，Orchestrator 查询可回退到 SQLite。
-- `POST /interrupt` / `Orchestrator::interrupt()`：停止当前回答输出，保留主任务。`GET /health` 的 `primary_task_id` 表示当前运行中的主任务。
+- `Orchestrator::input(text)` 提交文字输入，完成归属与接收记录后返回，回复通过事件交付。
+- 通过 `Orchestrator::open_voice_input(owner)` 创建由 Router 判断归属的语音通道。
+- `task_page()` 与 `task()` 查询任务记录和状态。
+- `cancel_task(id)` 与 `steer_task(id, text)` 定向取消任务或补充指令。
+- `forget_task(id)` 释放仍在缓存中的终态任务，保留持久化记录。缓存满时 Executor 自动淘汰最早的终态快照，Orchestrator 查询可回退到 SQLite。
+- `Orchestrator::interrupt()` 停止当前回答输出，保留主任务。`health()` 的 `primary_task_id` 表示当前运行中的主任务。
 - 语音上传、播放反馈、心跳与下载继续复用原有通道接口。生成音频的 item_id 对应其任务 ID；旧 generation 的播放反馈不会改变新一代播放。
 
-旧的 `Orchestrator::text(session_id, text)`、`Orchestrator::select`、绑定 Session 的 `Orchestrator::open_voice` 及其 HTTP/IPC 路径已删除，未保留转发别名。Session 创建仅由 Router 内部调用；历史查询保持只读。Executor 的 orchestration、ExecutorConfig、VoiceBackend、级联语音 worker、唤醒门控与连接音频缓冲均已删除。Components 直接持有所用模型与 ACP 能力，不再装配 legacy backend 或 SpeechPolicy。
+旧的 `Orchestrator::text(session_id, text)`、`Orchestrator::select`、绑定 Session 的 `Orchestrator::open_voice` 及其 IPC 路径已删除，未保留转发别名。Session 创建仅由 Router 内部调用；历史查询保持只读。Executor 的 orchestration、ExecutorConfig、VoiceBackend、级联语音 worker、唤醒门控与连接音频缓冲均已删除。Components 直接持有所用模型与 ACP 能力，不再装配 legacy backend 或 SpeechPolicy。
 
 ## 持久化与配置
 
@@ -42,6 +42,6 @@ SQLite 新增 `session_routing`、`task_runs`、`task_records`；保留原有 Se
 
 `furica-orchestrator/tests/primary.rs` 覆盖并发输入复用主任务、失败/取消后的替换、子任务完成事件的忽略/Steering/新建回复、点击与 VAD 打断、清空音频队列、旧进度修正与新语音隔离。Shell UI 测试覆盖打断后冻结旧文本与同任务新代次恢复。
 
-ACP、配置热更新、HTTP、语音租约、凭证和 SQLite 测试沿用统一输入/任务路径；HTTP 测试验证旧路径返回 404，语音请求中的 session_id 被拒绝。
+ACP、配置热更新、语音租约、凭证和 SQLite 测试沿用内嵌调用的统一输入与任务路径。
 
 本次精简还删除了 Orchestrator 的已选 Session 状态、单会话 manager/receiver/runtime、旧配置校验与 SpeechPolicy。RuntimeLimits 不再包含旧语音运行时专用的 connect_timeout_ms、idle_timeout_ms；模型连接超时与 ACP 空闲超时仍保留在各自能力配置中。

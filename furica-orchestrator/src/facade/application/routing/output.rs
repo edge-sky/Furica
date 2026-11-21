@@ -214,7 +214,6 @@ impl Orchestrator {
                     > speech.generated_samples * 1000 / u64::from(speech.sample_rate)
             {
                 return Err(Error::new(
-                    400,
                     "invalid_playback",
                     "playback progress exceeds delivered audio",
                 ));

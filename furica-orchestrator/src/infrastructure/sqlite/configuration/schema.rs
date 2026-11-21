@@ -1,14 +1,21 @@
 use crate::{Error, Result};
 use rusqlite::Connection;
 
-pub(super) const VERSION: u32 = 5;
+pub(super) const VERSION: u32 = 6;
+
+pub(super) fn migrate_v5(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "ALTER TABLE host_configuration DROP COLUMN http_listen;
+        ALTER TABLE host_configuration DROP COLUMN http_token;
+        DROP TABLE configuration_origins;",
+    )
+    .map_err(|_| Error::storage())
+}
 
 pub(super) fn create_tables(db: &Connection) -> Result<()> {
     db.execute_batch(
         "CREATE TABLE host_configuration(
             id INTEGER PRIMARY KEY CHECK(id=1),
-            http_listen TEXT NOT NULL DEFAULT '127.0.0.1:8765',
-            http_token TEXT NOT NULL DEFAULT '',
             workspace TEXT NOT NULL,
             channel_capacity INTEGER NOT NULL DEFAULT 128,
             inference_timeout_ms INTEGER NOT NULL DEFAULT 60000,
@@ -24,10 +31,6 @@ pub(super) fn create_tables(db: &Connection) -> Result<()> {
             upload_retry_limit INTEGER NOT NULL DEFAULT 3,
             upload_retry_window_ms INTEGER NOT NULL DEFAULT 2000,
             context_max_bytes INTEGER NOT NULL DEFAULT 67108864
-        ) STRICT;
-        CREATE TABLE configuration_origins(
-            position INTEGER PRIMARY KEY CHECK(position>=0),
-            origin TEXT NOT NULL
         ) STRICT;
         CREATE TABLE configuration_providers(
             id TEXT PRIMARY KEY NOT NULL,
@@ -117,7 +120,6 @@ pub(super) fn clear(db: &Connection) -> Result<()> {
         "DELETE FROM configuration_model_selections;
         DELETE FROM configuration_models;
         DELETE FROM configuration_providers;
-        DELETE FROM configuration_origins;
         DELETE FROM configuration_stt;
         DELETE FROM configuration_tts;
         DELETE FROM configuration_speech;

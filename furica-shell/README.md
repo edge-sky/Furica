@@ -3,8 +3,6 @@
 macOS Tauri 客户端，UI 使用无框架 HTML/CSS/JavaScript。客户端进程内持有
 `Arc<furica_orchestrator::Orchestrator>`，Tauri command 直接调用 Orchestrator 公开用例，事件从
 `Orchestrator::subscribe()` 转交页面；音频通过 `take_audio()` 接收既有 `PlaybackChunk`。
-客户端不启动 HTTP 服务、不连接独立 Orchestrator，也不要求 HTTP 访问令牌。
-独立的 `cargo run -p furica-orchestrator -- ...` HTTP 入口及其鉴权保持可用。
 
 ## 启动与打包
 
@@ -31,12 +29,9 @@ FURICA_DATA_DIR=/absolute/path/to/new-data FURICA_INITIAL_CONFIG=/absolute/path/
 ```
 
 初始化配置只用于新数据库。已有数据库传入初始化文件会被 Orchestrator 拒绝。
-同一数据目录不能同时由独立 Orchestrator 和客户端使用；需要切换时先退出原进程。
-旧版数据库中已退役的 `limits.connect_timeout_ms`、`limits.idle_timeout_ms` 在读取时忽略，
-不会改写已有配置或历史；下次完整保存时移除。供应商连接超时和 ACP 空闲超时仍独立保留。
+每个运行实例独占数据目录。旧版 SQLite 配置在启动时自动升级，保留会话与任务记录。
+使用旧版初始化 JSON 时，先移除顶层 `http` 字段。
 文本供应商和云端 STT/TTS 在各自配置区直接填写 API Key，明文保存在 Orchestrator 配置中，不再读取凭证环境变量。
-独立 Orchestrator 的 HTTP 访问令牌使用 `http.token`；桌面内嵌模式可留空。结构参考 `furica-orchestrator/README.md`。
-HTTP 配置字段保留在 OrchestratorConfig 中，客户端不会使用它们创建监听。
 
 ## 当前交互
 
@@ -67,7 +62,7 @@ macOS 使用 AVAudioEngine 的 VoiceProcessingIO 启用系统 AEC，AVAudioConve
 启动失败时，界面显示失败阶段、原始 NSError domain/code 和错误说明；系统日志中的
 `Furica audio` 记录包含硬件格式、请求的客户端格式及配置后的两端格式，资源清理不会丢失错误信息。
 采集缓存最多 1 秒，一批最多 1600 样本、100 ms，
-一次仅一个上传在途；429 只在 Orchestrator 现有预算内重试原批次。心跳与播放独立运行。
+一次仅一个上传在途；收到 `backpressure` 时按 Orchestrator 配置的预算重试原批次。心跳与播放独立运行。
 播放缓存最多 3 秒；溢出、设备重配置、系统休眠或 Orchestrator 关闭通道时停止并释放，
 重新开启创建新通道，不重放旧音频。
 
@@ -89,7 +84,7 @@ PlaybackPosition 和既有 Orchestrator JSON 查询契约。资源对象沿用 S
 - ShellState 持有 Orchestrator、语音任务、生命周期取消信号及资源操作锁。只有语音设备、配置替换和退出共用此锁；输入、查询、打断与任务控制的并发由 Orchestrator 管理。
 - MacAudio 持有 macOS 音频资源；Rust 以 RAII 入口保证退出时清理，Swift 封装系统 API。
 
-消息与任务详情投影统一位于 Orchestrator application，HTTP 和客户端共用，页面不接收模型原始 continuation。
+消息与任务详情由 Orchestrator application 投影并交给页面。
 Native FFI 只同步复制缓冲区和既有播放位置字段，不持有 Rust 指针或将音频交给 WebView。
 
 ## 验证
@@ -98,7 +93,7 @@ Native FFI 只同步复制缓冲区和既有播放位置字段，不持有 Rust 
 cargo check -p furica-shell --offline
 cargo clippy -p furica-shell --all-targets --offline -- -D warnings
 cargo test -p furica-shell --offline
-cargo test -p furica-orchestrator --offline --test embedded --test http --test interaction --test voice --test hot_reload --test routing --test storage
+cargo test -p furica-orchestrator --offline --test embedded --test interaction --test voice --test hot_reload --test routing --test storage
 npm test --prefix furica-shell
 ```
 

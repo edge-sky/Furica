@@ -42,11 +42,7 @@ impl PromptStrategy for TemplateStrategy<'_> {
         }
         append(&mut rendered, remaining, max_bytes)?;
         if rendered.trim().is_empty() {
-            return Err(Error::new(
-                400,
-                "invalid_prompt",
-                "prompt must not be empty",
-            ));
+            return Err(Error::new("invalid_prompt", "prompt must not be empty"));
         }
         Ok(rendered)
     }
@@ -64,7 +60,6 @@ pub fn render_template(
 fn append(rendered: &mut String, text: &str, max_bytes: usize) -> Result<()> {
     if text.len() > max_bytes.saturating_sub(rendered.len()) {
         return Err(Error::new(
-            413,
             "prompt_too_large",
             "rendered prompt exceeds the byte limit",
         ));
@@ -75,7 +70,6 @@ fn append(rendered: &mut String, text: &str, max_bytes: usize) -> Result<()> {
 
 fn invalid_variable() -> Error {
     Error::new(
-        400,
         "invalid_prompt",
         "prompt contains an unknown or unclosed variable",
     )
@@ -94,17 +88,13 @@ pub fn render_system(template: &str, workspace: &Path, max_bytes: usize) -> Resu
     let workspace = workspace.to_string_lossy();
     render_template(template, &runtime_variables(&workspace), max_bytes).map_err(|error| {
         if error.code == "prompt_too_large" {
-            Error::new(
-                413,
-                "system_prompt_too_large",
+            Error::new("system_prompt_too_large",
                 "system prompt exceeds max_context_bytes",
             )
         } else if template.trim().is_empty() {
-            Error::new(400, "invalid_system_prompt", "system prompt must not be empty")
+            Error::new("invalid_system_prompt", "system prompt must not be empty")
         } else {
-            Error::new(
-                400,
-                "invalid_system_prompt",
+            Error::new("invalid_system_prompt",
                 "system prompt contains an unknown or unclosed variable; supported variables: language, timezone, workspace",
             )
         }

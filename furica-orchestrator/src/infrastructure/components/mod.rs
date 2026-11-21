@@ -127,7 +127,7 @@ impl Components {
                 agent.executor.shutdown(),
             )
             .await
-            .map_err(|_| Error::new(504, "shutdown_failed", "executor cleanup did not complete"))
+            .map_err(|_| Error::new("shutdown_failed", "executor cleanup did not complete"))
             .and_then(|result| result.map_err(Into::into));
             result = result.and(stopped);
         }

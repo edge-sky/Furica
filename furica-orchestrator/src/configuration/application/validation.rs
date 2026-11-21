@@ -12,17 +12,6 @@ pub(super) fn ensure(valid: bool, field: impl Into<String>, message: &'static st
 pub(super) fn validate(config: &OrchestratorConfig) -> Result<()> {
     let l = &config.limits;
     ensure(
-        config.http.listen.ip().is_loopback(),
-        "http.listen",
-        "HTTP 监听地址必须是本机回环地址。",
-    )?;
-    ensure(
-        config.http.token.is_empty()
-            || (config.http.token.len() >= 32 && credentials::valid(&config.http.token)),
-        "http.token",
-        "独立 Orchestrator 的 HTTP 访问令牌至少需要 32 字节且不能含非法字符；桌面客户端可留空。",
-    )?;
-    ensure(
         config.workspace.is_absolute(),
         "workspace",
         "请选择工作区文件夹的绝对路径。",
@@ -37,18 +26,6 @@ pub(super) fn validate(config: &OrchestratorConfig) -> Result<()> {
         "limits.context_max_bytes",
         "上下文存储上限须为 1 字节至 1 GiB。",
     )?;
-    ensure(
-        config.http.allowed_origins.len() <= 32,
-        "http.allowed_origins",
-        "HTTP Origin 最多配置 32 项。",
-    )?;
-    for (i, origin) in config.http.allowed_origins.iter().enumerate() {
-        ensure(
-            valid_origin(origin),
-            format!("http.allowed_origins[{i}]"),
-            "请填写有效的 HTTP/HTTPS Origin，不要包含路径或通配符。",
-        )?;
-    }
     if let Some(acp) = &config.acp {
         ensure(
             acp.command.is_absolute(),

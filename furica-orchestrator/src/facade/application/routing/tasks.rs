@@ -253,11 +253,7 @@ impl Orchestrator {
             purpose => purpose,
         };
         let model = components.model_for(model_purpose).ok_or_else(|| {
-            Error::new(
-                503,
-                "model_unavailable",
-                "conversation model is not configured",
-            )
+            Error::retryable("model_unavailable", "conversation model is not configured")
         })?;
         // Opaque protocol continuations may only be reused with their original model scope.
         for message in &mut messages {
@@ -377,8 +373,7 @@ impl Orchestrator {
                     .values()
                     .any(|active| active.delivery_id() == manager.delivery_id())
             {
-                return Err(Error::new(
-                    503,
+                return Err(Error::retryable(
                     "orchestrator_not_ready",
                     "request context was replaced",
                 ));
@@ -428,13 +423,13 @@ impl Orchestrator {
                     .result
                     .filter(|_| snapshot.error.is_none())
                     .ok_or_else(|| {
-                        Error::new(503, "task_failed", "task did not complete successfully")
+                        Error::retryable("task_failed", "task did not complete successfully")
                     });
             }
             status
                 .changed()
                 .await
-                .map_err(|_| Error::new(503, "task_failed", "task control channel closed"))?;
+                .map_err(|_| Error::retryable("task_failed", "task control channel closed"))?;
         }
     }
     pub fn task(&self, id: Uuid) -> Result<TaskSnapshot> {

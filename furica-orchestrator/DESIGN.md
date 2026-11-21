@@ -18,12 +18,12 @@ OrchestratorState 仅保留数据目录锁、语音租约与就绪状态。
 
 ## 输入和任务
 
-客户端通过 `POST /input` 或 `Orchestrator::input(text)` 提交无 Session 输入。
+客户端通过 `Orchestrator::input(text)` 提交无 Session 输入。
 已有运行中的主任务时直接 Steering；否则 Router 用 Executor 判断任务决定归属，必要时创建内部 Session 或 temp，再提交主任务并更新标志。提交与标志更新在同一接入锁内完成。
 澄清完成后，先保存包含原始诉求、澄清结果和待办事项的总结，再归档 temp 并执行。
 业务或澄清回复结束后异步判断是否更新描述；内部维护任务不递归触发维护。
 
-`POST /voice` 只接收 owner。Orchestrator 持续接收音频并分段，每段提交 Transcribe 任务。
+`Orchestrator::open_voice_input(owner)` 创建语音通道。Orchestrator 持续接收音频并分段，每段提交 Transcribe 任务。
 识别结果交回 Orchestrator 组织上下文，再提交 Generate 任务。speak 工具提交 Synthesize 任务。
 输入和输出独立运行，合成任务等待真实播放反馈。点击和 VAD 起声统一先清 Orchestrator 音频队列，再通知 Shell 停止当前代次的音频与文本；主任务不取消。语音以 SpeechInterrupted 结束合成与等待，未完整播放的原文和进度通过 Message/ExecutionContext 保存，Steering 下一轮会补充这些上下文。旧 generation 反馈只修正原语音记录，不影响新播放。
 
@@ -45,6 +45,6 @@ SQLite 保留配置和六类业务记录表，新增 session_routing、task_runs
 导入时将未完成执行标为 Interrupted，任务重启标为 Cancelled，不重放副作用。
 
 系统提示词来自数据目录 system-prompt.toml，判断提示词可通过 router-prompts.toml 调整。
-HTTP 仅监听回环地址，验证 Bearer、Host 与 Origin；语音资源额外验证通道令牌。
+Shell 在进程内直接调用 Orchestrator。语音资源通过通道标识和通道令牌验证归属。
 
 完整接口与验证边界见 [Orchestrator / Executor 任务边界](../docs/orchestrator-executor-task-refactor.md)。

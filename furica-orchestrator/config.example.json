@@ -1,9 +1,4 @@
 {
-  "http": {
-    "listen": "127.0.0.1:8765",
-    "token": "replace-with-at-least-32-random-bytes",
-    "allowed_origins": []
-  },
   "workspace": "/absolute/path/to/workspace",
   "speech": null,
   "acp": {

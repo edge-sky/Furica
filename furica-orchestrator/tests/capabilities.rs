@@ -10,7 +10,7 @@ use serde_json::json;
 
 fn minimal(path: &std::path::Path) -> OrchestratorConfig {
     serde_json::from_value(json!({
-        "http": {"token": "tttttttttttttttttttttttttttttttt"}, "workspace": path,
+        "workspace": path,
         "limits": {
             "max_acp_sessions": 0, "max_runs": 0, "question_timeout_ms": 0,
             "inference_timeout_ms": 0,
