@@ -1,0 +1,15 @@
+%% 范围：Executor tasks；不访问业务 Session、配置目录或数据库。
+%% 上层：../flow.mmd
+%% 依据：furica-executor/src/tasks/mod.rs; furica-executor/src/tasks/ports.rs; furica-executor/src/tasks/domain.rs; furica-executor/src/tasks/application/mod.rs
+%% 下钻：application.mmd
+flowchart LR
+    caller["外部：任务调用方"]:::external
+    ports["ports<br/>任务请求、结果、回调与工具契约"]
+    domain["domain<br/>任务状态与快照"]
+    application["application<br/>并发调度与完整请求执行"]
+    capability["外部：文本、STT、TTS 能力"]:::external
+    caller <-->|"请求、控制、查询、反馈与回调"| application
+    application -->|"使用任务契约"| ports
+    application -->|"维护状态与快照"| domain
+    application <-->|"使用提交时固定的能力"| capability
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;

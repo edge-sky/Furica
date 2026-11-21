@@ -1,0 +1,21 @@
+%% 范围：Orchestrator 输出有效性、打断与未完整播放记录。
+%% 上层：flow.mmd
+%% 依据：furica-orchestrator/src/facade/application/routing/output.rs; furica-orchestrator/src/infrastructure/audio/output.rs; docs/orchestrator-executor-task-refactor.md
+flowchart TD
+    shell["外部：Shell 输出与实际播放反馈"]:::external
+    vad["外部：语音编排"]:::external
+    shell -->|"点击打断"| interrupt["统一输出打断入口"]
+    vad -->|"VAD 起声"| interrupt
+    interrupt --> clear["1. 清空 Orchestrator 持有的音频队列"]
+    clear --> queue["外部：音频队列"]:::external
+    clear --> invalidate["2. 标记此次回答输出失效<br/>推进播放代次，拒绝迟到旧音频与文本"]
+    invalidate --> speech["中断相关语音任务的合成与播放等待<br/>保留真实进度，不取消主任务"]
+    speech --> executor["外部：Executor 语音中断接口"]:::external
+    speech --> notice["3. 发出 output_interrupted 通知"]
+    notice --> shell
+    shell -->|"中断结果与真实播放位置"| reconcile["按回答任务、语音任务与原代次核对进度<br/>旧反馈只修正旧记录，不推进新输出"]
+    notice --> unheard["将未完整播放原文整段标为 not_fully_played<br/>保留生成样本数与实际进度，不推断词级进度"]
+    reconcile --> unheard
+    unheard --> store["外部：Message / ExecutionContext 持久化"]:::external
+    unheard --> context["外部：下一次组装 / Steering 上下文"]:::external
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;

@@ -1,0 +1,21 @@
+%% 范围：配置规则；对应 configuration/application 下现有职责模块。
+%% 边界契约：供应商 API Key 直接配置。
+%% 上层：../flow.mmd
+%% 依据：furica-orchestrator/src/configuration/application/mod.rs; furica-orchestrator/src/configuration/application/models.rs; furica-orchestrator/src/configuration/application/voice.rs; furica-orchestrator/src/configuration/application/validation.rs; furica-orchestrator/src/configuration/application/credentials.rs; furica-orchestrator/src/configuration/application/prompts.rs; furica-orchestrator/src/configuration/application/runtime.rs
+%% 下钻：models.mmd; voice.mmd
+flowchart LR
+    caller["外部：配置用例 / 任务能力选择"]:::external
+    models["models<br/>供应商目录与文本模型选择"]
+    voice["voice<br/>独立语音配置与 VAD 参数"]
+    credentials["credentials<br/>凭证规则"]
+    prompts["prompts<br/>系统提示词设置"]
+    runtime["runtime<br/>运行参数与限制"]
+    validation["validation<br/>配置整体校验"]
+    caller <-->|"校验请求与字段错误"| validation
+    caller <-->|"按用途解析模型引用"| models
+    validation -->|"校验模型目录与引用"| models
+    validation -->|"校验语音参数"| voice
+    validation -->|"校验凭证"| credentials
+    validation -->|"校验提示词"| prompts
+    validation -->|"校验运行限制"| runtime
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;

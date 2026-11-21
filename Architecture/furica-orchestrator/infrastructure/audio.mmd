@@ -1,0 +1,13 @@
+%% 范围：Orchestrator 音频基础设施的分段与输出队列；本地 VAD 不展开。
+%% 上层：flow.mmd
+%% 依据：furica-orchestrator/src/infrastructure/audio/mod.rs; furica-orchestrator/src/infrastructure/audio/output.rs
+flowchart LR
+    caller["外部：语音输入与输出协调"]:::external
+    segmenter["Segmenter<br/>有界保留原始 PCM 并组合完整语音段<br/>无新音频时不推进样本计时，不添加空帧"]
+    output["output<br/>Orchestrator 持有的有界输出队列<br/>按代次交付；支持清空"]
+    vad["外部：内置 VAD"]:::external
+    caller -->|"连续 PCM"| segmenter
+    segmenter <-->|"音频帧、起声与结束事件"| vad
+    segmenter -->|"起声或完整原始 PCM 段"| caller
+    caller <-->|"音频入队、下载与清队列"| output
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;

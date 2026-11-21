@@ -1,29 +1,16 @@
----
-config:
-  theme: neo-dark
----
-%% furica-adapters 总体流程
-%% 对应目录：furica-adapters/
-%% 依据：furica-adapters/src/lib.rs; furica-adapters/src/text_model/mod.rs; furica-adapters/src/aliyun/mod.rs; furica-adapters/src/volcengine/mod.rs; furica-adapters/src/acp/infrastructure/connection.rs; furica-adapters/src/acp/infrastructure/session.rs
-%% 适配器承担协议转换与外部资源管理；会话规则、工具决策与持久化由上层负责。
-%% 已确认：Orchestrator 管理供应商 1:n 模型及默认、用途选择；适配器只使用已确定的供应商协议、服务地址、凭证与模型。
-%% 已确认：取消 isolation_scope 配置，续接来源根据供应商与模型身份自动确定。
-%% 云端 STT/TTS 仍按各自独立配置装配；内置 VAD 与本地 ONNX 能力属于 furica-local。
-flowchart TD
-    orchestrator["Orchestrator 按供应商及模型配置装配文本适配器<br/>独立装配云端 STT/TTS 与 ACP"] --> invoke["Executor 通过能力端口发起调用<br/>使用任务提交时固定的模型实例"]
-    invoke --> kind{"能力类型"}
-    kind -->|"文本生成"| model["使用供应商既定 API 协议与 base_url 对应的端点<br/>按所选模型转换请求与续接材料"]
-    kind -->|"语音识别或合成"| speech["使用独立 STT/TTS 配置<br/>转换云端语音请求与音频"]
-    kind -->|"ACP 执行"| acp["取得 Agent 连接并建立或复用执行上下文"]
-    model --> source["按自动确定的来源校验续接材料<br/>无需用户配置 isolation_scope"]
-    source --> external["访问外部服务或 Agent"]
-    speech --> external
-    acp --> external
-    external --> result{"外部反馈"}
-    result -->|"模型或语音结果"| normalize["转换为 Executor 模型事件、最终文字或音频流"]
-    result -->|"Agent 进度、问题或终态"| events["转换为 Executor 执行事件"]
-    events -->|"需要回答"| answer["将 Executor 的答案传回原 Agent 请求"]
-    answer --> external
-    normalize --> executor["交回 Executor 校验并继续当前执行任务"]
-    events --> executor
-    result -->|"失败或取消"| cleanup["释放所持资源并报告错误或执行终态"]
+%% 范围：furica-adapters；协议与外部资源适配，不拥有业务编排和持久化。
+%% 上层：../overview.mmd
+%% 依据：furica-adapters/src/lib.rs; furica-adapters/src/text_model/mod.rs; furica-adapters/src/aliyun/mod.rs; furica-adapters/src/volcengine/mod.rs; furica-adapters/src/acp/mod.rs; furica-adapters/src/infrastructure/mod.rs
+%% 下钻：text_model/flow.mmd; acp/flow.mmd; infrastructure/flow.mmd
+flowchart LR
+    assembly["外部：Orchestrator 能力装配"]:::external
+    caller["外部：Executor 能力端口调用方"]:::external
+    text_model["text_model<br/>文本协议适配"]
+    aliyun["aliyun<br/>阿里云 STT / TTS"]
+    volcengine["volcengine<br/>火山 STT / TTS"]
+    acp["acp<br/>Agent 协议适配"]
+    infrastructure["infrastructure<br/>共用传输与编解码"]
+    assembly -->|"确定配置并构造"| text_model & aliyun & volcengine & acp
+    caller <-->|"能力请求、事件与结果"| text_model & aliyun & volcengine & acp
+    text_model & aliyun & volcengine -->|"复用传输与协议机制"| infrastructure
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;

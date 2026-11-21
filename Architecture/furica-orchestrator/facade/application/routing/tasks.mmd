@@ -1,0 +1,28 @@
+%% 范围：Orchestrator 任务协调；Executor、提示词、资源与持久化只保留边界。
+%% 上层：flow.mmd
+%% 依据：furica-orchestrator/src/facade/application/routing/tasks.rs; furica-orchestrator/src/facade/application/routing/router.rs; furica-orchestrator/src/facade/application/routing/tools.rs
+flowchart TD
+    request["接收已确定用途的完整请求"] --> materials["整理本次内容、历史与所需外部信息<br/>文本请求补入未完整播放内容"]
+    output["外部：输出协调"]:::external -->|"未完整播放原文与实际进度"| materials
+    materials --> kind{"所需能力"}
+    kind -->|"文本"| prompt["按入口与用途请求提示词"]
+    prompt <-->|"用途、模板材料与提示词结果"| prompts["外部：提示词模块"]:::external
+    prompt --> context["汇合提示词与其他材料，形成完整上下文"]
+    kind -->|"STT / TTS"| speech["整理完整音频片段或待合成文字"]
+    context & speech --> model["请求所用能力实例<br/>文本按用途或默认，语音按各自配置"]
+    model <-->|"取得当前选择的能力"| components["外部：配置与能力装配"]:::external
+    model --> bind["固定模型实例，关联业务 Session 与用途<br/>准备工具能力及任务回调"]
+    tools["外部：工具能力"]:::external --> bind
+    bind --> submit["一次完整请求提交一个任务"]
+    submit --> executor["外部：Executor 任务接口"]:::external
+    executor --> callback["按任务关联识别回调用途"]
+    callback -->|"有效状态、文字与音频"| output
+    callback -->|"内部判断、总结或维护结果"| result["交回相应请求调用方"]
+    callback -->|"执行记录"| persist["保存业务记录与接收凭据"]
+    persist <-->|"事务保存结果"| store["外部：持久化"]:::external
+    persist -->|"事务提交后按任务与序号确认"| executor
+    callback -->|"SteeringApplied"| resume["补充未完整播放上下文<br/>恢复主任务下一段输出"]
+    resume --> output
+    operation["接收取消、查询、Steering 或播放反馈"] --> locate["定位对应任务并转交"]
+    locate --> executor
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;

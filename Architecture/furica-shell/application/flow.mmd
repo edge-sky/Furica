@@ -1,0 +1,23 @@
+%% 范围：Shell Tauri 应用包装；不拥有 Session 归属或业务任务策略。
+%% 上层：../flow.mmd
+%% 依据：furica-shell/src-tauri/src/application/mod.rs; furica-shell/src-tauri/src/application/configuration.rs; furica-shell/src-tauri/src/application/history.rs; furica-shell/src-tauri/src/application/tasks.rs; furica-shell/src-tauri/src/application/voice.rs; furica-shell/src-tauri/src/application/lifecycle.rs
+%% 下钻：voice.mmd
+flowchart LR
+    ui["外部：UI / IPC"]:::external
+    configuration["configuration<br/>配置调用包装"]
+    history["history<br/>只读查询包装"]
+    tasks["tasks<br/>任务操作包装"]
+    voice["voice<br/>语音与本机音频协调"]
+    lifecycle["lifecycle<br/>启动、停止与退出协调"]
+    orchestrator["外部：Orchestrator"]:::external
+    platform["外部：平台能力"]:::external
+    ui <-->|"配置"| configuration
+    ui <-->|"历史"| history
+    ui <-->|"任务控制"| tasks
+    ui <-->|"语音与输出事件"| voice
+    ui -->|"退出"| lifecycle
+    configuration & history & tasks & voice & lifecycle <-->|"对应统一接口"| orchestrator
+    configuration -->|"配置应用后按通道状态收尾本机语音"| voice
+    lifecycle -->|"停止语音与设备"| voice
+    voice <-->|"物理音频操作与实际反馈"| platform
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;

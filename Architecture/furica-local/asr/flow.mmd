@@ -1,0 +1,18 @@
+%% 范围：本地 ASR；展开 asr/infrastructure 内现有实现职责，不展开 ONNX。
+%% 上层：../flow.mmd
+%% 依据：furica-local/src/asr/infrastructure/mod.rs; furica-local/src/asr/infrastructure/model.rs; furica-local/src/asr/infrastructure/features.rs; furica-local/src/asr/infrastructure/decode.rs
+flowchart TD
+    caller["外部：Executor STT 调用方"]:::external
+    adapter["SenseVoiceStt<br/>校验完整语音段；独占推理占用<br/>忙碌时返回 Busy，取消后停止实际处理并释放占用"]
+    model["model<br/>模型契约、预热与识别推理"]
+    features["features<br/>语音特征准备"]
+    decode["decode<br/>词表与模型结果解码"]
+    onnx["外部：ONNX 基础设施"]:::external
+    caller <-->|"完整音频段、取消与最终文字"| adapter
+    adapter -->|"模型与词表准备"| model & decode
+    adapter -->|"PCM 特征提取"| features
+    features -->|"识别特征"| model
+    model -->|"加载与会话构建"| onnx
+    model -->|"模型输出"| decode
+    decode -->|"最终文字"| adapter
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;

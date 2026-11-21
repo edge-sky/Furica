@@ -1,0 +1,15 @@
+%% 范围：ACP 适配；展开 acp/infrastructure 内现有连接、执行上下文与事件转换职责。
+%% 上层：../flow.mmd
+%% 依据：furica-adapters/src/acp/infrastructure/connection.rs; furica-adapters/src/acp/infrastructure/session.rs; furica-adapters/src/acp/infrastructure/updates.rs; furica-adapters/src/acp/infrastructure/mod.rs
+flowchart LR
+    caller["外部：Executor ACP 能力调用方"]:::external
+    connection["connection<br/>Agent 连接与资源生命周期"]
+    session["session<br/>建立或复用 Agent 执行上下文"]
+    updates["updates<br/>进度与工具事件转换"]
+    agent["外部：ACP Agent"]:::external
+    caller <-->|"执行、问题答案与终态"| session
+    session <-->|"取得或释放连接"| connection
+    connection <-->|"协议消息与问题答复"| agent
+    connection -->|"原始进度与工具更新"| updates
+    updates -->|"统一执行事件"| caller
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;

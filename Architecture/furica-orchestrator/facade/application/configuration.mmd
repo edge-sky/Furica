@@ -1,0 +1,23 @@
+%% 范围：Orchestrator 配置应用用例；规则、构建与存储均经边界调用。
+%% 上层：flow.mmd
+%% 依据：furica-orchestrator/src/facade/application/configuration.rs; furica-orchestrator/src/facade/application/lifecycle.rs; furica-orchestrator/src/infrastructure/components/mod.rs
+flowchart TD
+    request["读取配置或接收候选配置 / 显式重载"] --> validate["请求校验配置、能力、凭证与提示词"]
+    validate <-->|"校验结果与具体字段错误"| rules["外部：配置规则"]:::external
+    validate --> valid{"校验通过"}
+    valid -->|"否"| reject["返回字段路径与说明<br/>不保存、不发布候选配置"]
+    valid -->|"是"| kind{"操作类型"}
+    kind -->|"仅文本模型配置更新"| text["构建所选文本能力<br/>共享现有语音、ACP 与生命周期资源"]
+    text <-->|"候选文本能力"| components["外部：能力装配与资源管理"]:::external
+    text --> save["事务保存后发布新配置与实例"]
+    save <-->|"事务结果"| store["外部：配置存储"]:::external
+    save --> effect["后续新任务读取新选择<br/>已提交任务保持原模型"]
+    kind -->|"其他运行配置更新 / 显式重载"| candidate["先构建候选能力，失败时保留现有资源"]
+    candidate --> components
+    candidate --> stop["关闭业务接入并收尾旧任务与记录"]
+    stop <-->|"停止、关闭与收尾结果"| cleanup["外部：任务、语音与能力资源边界"]:::external
+    stop --> commit["成功后保存配置并发布新资源"]
+    commit --> store
+    commit --> components
+    commit --> reopen["恢复业务接入"]
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;

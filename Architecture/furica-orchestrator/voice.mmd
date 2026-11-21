@@ -1,0 +1,9 @@
+%% 范围：语音转写的保守清理规则。
+%% 上层：flow.mmd
+%% 依据：furica-orchestrator/src/voice/domain.rs
+flowchart TD
+    input["接收 STT 转写文本"] --> clean["保守移除犹豫声<br/>保留确认、短指令与引号内原文"]
+    clean --> valid{"清理后为空或仅标点"}
+    valid -->|"是"| discard["返回无有效输入"]
+    valid -->|"否"| result["返回清理后文本供统一输入使用"]
+    scope["规则仅作用于语音转写<br/>不改写键盘输入或供应商原始转写记录"]

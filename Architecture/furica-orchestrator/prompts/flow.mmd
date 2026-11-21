@@ -1,0 +1,12 @@
+%% 范围：提示词模块；只连接现有契约与构造实现。
+%% 上层：../flow.mmd
+%% 依据：furica-orchestrator/src/prompts/mod.rs; furica-orchestrator/src/prompts/ports.rs; furica-orchestrator/src/prompts/application.rs
+%% 下钻：application.mmd
+flowchart LR
+    caller["外部：上下文组织调用方"]:::external
+    ports["ports<br/>PromptStrategy 构造契约"]
+    application["application<br/>模板策略与渲染"]
+    caller -->|"用途、模板与外部材料"| application
+    application -.->|"实现构造契约"| ports
+    application -->|"返回提示词或校验错误"| caller
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;

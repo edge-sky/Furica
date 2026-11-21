@@ -1,136 +1,23 @@
-%% furica-orchestrator 总体流程
-%% 对应目录：furica-orchestrator/
-%% 交互目标主线；只读历史查询不影响输入归属，旧显式 Session 输入与语音运行时已删除；本图对应已实现的主任务、子任务事件和输出打断流程。
-%% 本次流程依据：用户确认的请求抽象与提示词构造位置；提示词基础模块及现有 Router 调用已实现，子任务完成事件入口已实现于 routing/events.rs。
-%% 已确认：用户输入、事件输入等均为请求入口；Orchestrator 根据入口组织上下文，输入—执行—输出属于 Executor 内部流程。
-%% 已确认：上下文组织按入口选择提示词策略，调用对应方法并传入所需外部信息，取得提示词后形成完整上下文。
-%% 本图仅统筹抽象流程，不展开事件定义，不新增请求或中间对象定义。
-%% 提示词实现依据：furica-orchestrator/src/prompts/{ports.rs,application.rs}; facade/application/routing/router.rs; infrastructure/prompts.rs。
-%% 已确认：Session 对用户不可见；每次用户输入不预绑定 Session，由 Orchestrator Router 判别归属。
-%% 已确认：Orchestrator 组织上下文；归属不明时使用 temp Session，由 Executor 生成澄清询问。
-%% 已确认：澄清上下文包含 temp 对话、最近用户可见的交互，以及候选 Session 的必要区分信息。
-%% 已确认：归属明确后总结 temp，保留原始诉求、澄清结果与尚未执行事项，合入目标 Session 后继续执行。
-%% 已确认：Router 内部设判断模块，决定需要处理的请求，再路由至相应处理路径。
-%% 已确认：每次用户可见回复结束后触发对应 Session 的描述维护判定，包括业务回复与 temp 澄清询问；仅在值得更改时更新描述。
-%% 已确认：描述维护由 Router 判断并分派，Orchestrator 组织上下文，Executor 生成描述，Orchestrator 保存。
-%% 已确认：描述维护异步进行；判断器只读取当前可用的 Session 描述，不等待正在进行的更新。
-%% 已确认：内部描述生成结束后保存结果并结束维护，不再次触发描述维护判定。
-%% 已确认：所有判断提示词均需支持后续动态配置；本图不阐述判断标准、提示词内容或配置结构。
-%% 已确认：Executor 采用会话无关的任务执行模式；Orchestrator 将已组装上下文与所用模型交由统一调度器执行。
-%% 已确认：所有模型执行统一经过 Executor；Router 判断、temp 总结、业务处理、澄清询问与描述维护共用任务提交入口。
-%% 已确认：Orchestrator 将一次完整请求提交为一个任务；请求内部的多轮模型与工具调用由 Executor 在同一任务内处理。
-%% 已确认：Executor 支持多任务并发与取消任务、查看任务、Steering 接口，通过任务回调提供状态、阶段性信息、音频流和结果。
-%% 已确认：Orchestrator 负责将任务回调关联到内部 Session 与业务用途，Executor 保持会话无关。
-%% 已确认：Steering 补充指令等待当前模型调用结束后，在同一任务的后续执行中生效。
-%% 本次确认：直接与用户交互的任务始终只有一个执行；维护主任务标志；用户输入时主任务运行中直接 Steering，不重新判断归属；否则新建并更新标志。
-%% 本次确认：提供创建新子任务的内置方法；子任务完成后触发携带结构化信息的事件，传入当前 Router，由 Router 判断忽略、Steering 或回复。
-%% 本次确认：Shell 点击或 VAD 起声进入统一打断流程，先清空 Orchestrator 持有的音频队列，再通知 Shell 中断此次回答的音频与文本输出。
-%% 本次确认：记录未能发出的音频对应文本，供下一次上下文组装使用；关联回答/语音任务、播放代次、原文与进度；通过 Message/ExecutionContext 持久化。
-%% 调用边界：Orchestrator 在提交时准备任务回调并关联业务用途；控制、查询、执行反馈和保存确认均定位到目标任务。
-%% 语音输入：Orchestrator 持续接收音频并分段，将每段识别作为 Executor STT 任务；Orchestrator 拿到结果后组织路由与推理上下文。
-%% 输入、识别、推理与音频输出独立运行，按本架构形成双工交互。
-%% 已确认：供应商 1:n 文本模型，供应商绑定名称、base_url、API 协议与共享凭证；默认模型独立选择，各用途可覆盖。
-%% 已确认：STT/TTS 各自独立配置；VAD 固定内置；本地 TTS 仅预留统一 ONNX 接入。
-%% 已确认：默认或用途模型切换只作用于新任务，已提交任务保持原模型；取消 isolation_scope 配置。
-%% 启动、配置与持久化依据：furica-orchestrator/src/bootstrap/mod.rs; furica-orchestrator/src/facade/http/mod.rs; furica-orchestrator/src/facade/application/delivery.rs; furica-orchestrator/src/facade/application/configuration.rs; furica-orchestrator/src/facade/application/lifecycle.rs
-%% 相关流程：configuration-flow.mmd; task-call-flow.mmd; interruption-flow.mmd
-flowchart TD
-    startup["准备数据目录并读取初始化或已保存配置"] --> validate["校验启用能力的参数、凭证与提示词"]
-    validate --> components["装配供应商下的文本模型、独立 STT/TTS 与 Agent<br/>语音分段使用内置 VAD"]
-    components --> serve["接收本机 Shell 请求并检查访问权限"]
-    serve --> kind{"请求职责"}
-    kind -->|"历史记录查询"| records["查询保存的历史记录与任务记录"]
-    kind -->|"音频流"| capture["Orchestrator 持续接收音频<br/>使用内置 VAD 并保留分段 PCM"]
-    capture --> stt_task["按 speech.vad 参数分段后提交 Executor STT 任务<br/>提供音频片段、识别模型与回调"]
-    stt_task --> executor_input
-    task_result -->|"STT 任务：识别结果"| voice_clean["保守清理犹豫声<br/>清理后为空或仅标点则丢弃；其余进入输入流程"]
-    voice_clean -->|"有效文字"| input
-    kind -->|"用户输入"| input["用户输入入口<br/>接收不预绑定 Session 的用户输入"]
-    input --> input_active{"当前主任务是否仍在运行"}
-    input_active -->|"是：不重新判断 Session 归属"| supplement
-    input_active -->|"否：空或终态"| judgment_context
-    event["事件输入入口<br/>包括携带结构化完成信息的子任务事件"] --> event_router
-    subgraph router_layer["Orchestrator Router"]
-        router{"判断模块解析 Executor 判断任务结果<br/>决定需要处理的请求"}
-        event_router["接收结构化事件<br/>判断忽略、Steering 或回复"]
-    end
-    event_router -.->|"判断需忽略、补充当前主任务或新建回复"| event_context
-    subgraph context_layer["Orchestrator · 上下文组织"]
-        judgment_context["按触发用途准备判断上下文<br/>读取当前可用描述，不等待异步更新"]
-        context["准备目标 Session 的本轮执行上下文"]
-        summary_context["准备 temp 总结请求的上下文<br/>保留原始诉求、澄清结果与尚未执行事项"]
-        clarification["准备澄清上下文<br/>temp 对话、最近用户可见交互<br/>候选 Session 的必要区分信息"]
-        description_context["准备描述维护上下文"]
-        event_context["准备事件请求所需的上下文材料"]
-        unheard["已记录的未能发出音频对应文本<br/>通过 ExecutionContext 保存原文与实际播放进度"] -.-> context_materials
-        judgment_context --> context_materials
-        context --> context_materials
-        summary_context --> context_materials
-        clarification --> context_materials
-        description_context --> context_materials
-        event_context --> context_materials
-        context_materials["整理本次内容、历史与所需外部信息<br/>保留入口及请求用途"] --> prompt_select
-        subgraph prompt_module["提示词构造模块 · 策略模式"]
-            prompt_select["根据入口与请求用途<br/>选择对应策略及模板"] --> prompt_build["调用策略对应方法并传入所需信息<br/>按模板拼接提示词"]
-        end
-        prompt_templates["提示词模板<br/>判断提示词支持后续动态配置"] -.->|"提供模板"| prompt_select
-        prompt_build -->|"返回提示词内容"| assembled_context["将提示词与其他上下文汇合<br/>形成完整请求上下文"]
-    end
-    assembled_context --> interaction_kind{"本次是否直接与用户交互"}
-    interaction_kind -->|"否：内部处理或子任务等"| prepare
-    interaction_kind -->|"是：业务回复或澄清"| active{"当前是否有直接交互任务执行"}
-    active -->|"否"| prepare
-    active -->|"是"| supplement["整理补充指令<br/>交给当前唯一的主任务"]
-    supplement -->|"Executor Steering 接口"| executor
-    router -->|"输入：已有话题"| existing["确定归属的历史 Session"]
-    router -->|"输入：新话题"| create["创建新的内部 Session"]
-    existing --> resolved{"本次是否明确了 temp 的归属"}
-    create --> resolved
-    resolved -->|"否"| context
-    resolved -->|"是"| summary_context
-    task_result -->|"temp 总结任务：生成完成"| merge["Orchestrator 将总结并入归属 Session"]
-    merge --> context
-    prepare["Orchestrator 按用途覆盖或默认选择文本模型<br/>关联请求用途与业务信息，准备任务回调"]
-    prepare --> submit["Orchestrator 将一次完整请求提交为任务<br/>提供上下文、固定的模型实例与回调<br/>直接交互任务提交后更新主任务标志"]
-    router -->|"输入：无法判别"| temp["创建或继续 temp Session"]
-    temp --> clarification
-    submit --> executor_input
-    subgraph executor_layer["Executor · 输入—执行—输出"]
-        executor_input["输入：统一任务接口<br/>接收请求、已组织上下文、模型与回调"] --> executor["执行：统一调度器<br/>并发执行完整请求任务"]
-        executor --> executor_output["输出：任务回调<br/>状态、阶段性信息、音频流、执行记录与结果"]
-    end
-    executor_output --> task_result["Orchestrator 按提交时的关联处理回调<br/>识别请求用途与业务关联"]
-    task_result -->|"内部判断任务：判断完成"| router
-    task_result -->|"直接交互任务：执行结束"| release["结束当前直接交互任务的占用"]
-    task_result -->|"业务或澄清任务：状态、阶段性信息与音频"| output["交付此次回答仍有效的文本、音频与状态<br/>音频输出队列由 Orchestrator 持有"]
-    task_result -->|"业务或澄清任务：用户可见回复结束"| response_end["本次用户可见回复结束<br/>业务回复或 temp 澄清询问"]
-    response_end -.->|"异步发起描述维护判断请求"| judgment_context
-    router -.->|"用户回复结束：值得更改描述，异步维护"| description_context
-    task_result -->|"描述维护任务：生成完成"| save_description["Orchestrator 保存对应 Session 的新描述<br/>结束本次描述维护"]
-    router -->|"用户回复结束：无需更改描述"| keep_description["保留现有描述，结束本次描述维护"]
-    output -->|"用户后续输入"| input
-    output --> feedback["接收 Shell 的实际播放反馈"]
-    feedback -->|"按执行任务回传"| executor
-    kind -->|"Shell 点击打断"| interrupt["统一打断：先清空音频输出队列<br/>再中断此次回答交付并通知 Shell 停止播放与文本输出<br/>详见 interruption-flow.mmd"]
-    capture -->|"VAD 检测到用户起声"| interrupt
-    interrupt -->|"记录未能发出的音频对应文本"| unheard
-    interrupt -->|"打断通知"| shell_stop["Shell 中断此次回答的音频与文本输出<br/>清空设备播放缓冲，丢弃迟到旧输出"]
-    shell_stop -->|"同步中断结果与实际播放反馈"| feedback
-    executor -->|"调用创建子任务的内置方法"| child["Orchestrator 创建新的子任务"]
-    child --> child_context["组织子任务所需内容与上下文材料<br/>通过统一任务入口执行"]
-    child_context --> context_materials
-    task_result -->|"子任务完成"| child_event["触发结构化完成事件<br/>父子任务 ID、Session、终态、结果或错误"]
-    child_event --> event
-    kind -->|"任务管理"| locate_task["Orchestrator 根据请求定位目标任务"]
-    locate_task --> task_control["Orchestrator 调用对应的 Executor 任务接口<br/>取消任务 / 查看任务 / Steering"]
-    task_control --> executor
-    task_result -->|"执行记录"| delivery["Orchestrator 接收执行记录并关联内部业务归属"]
-    delivery --> persist["事务保存完整记录与接收凭据"]
-    persist --> acknowledge["按对应任务确认记录已保存"]
-    acknowledge --> executor
-    kind -->|"仅更新文本模型配置"| selection["构建所选模型并保存、发布新配置<br/>现有任务继续使用原实例，新任务读取新选择"]
-    selection --> serve
-    kind -->|"其他运行配置更新 / 显式重载"| candidate["先构建候选能力<br/>再通过任务接口停止旧工作并保存记录"]
-    candidate --> publish["成功后发布新实例并恢复接入"]
-    publish --> serve
-    shutdown["收到退出请求"] --> cleanup["停止接入与新任务提交<br/>请求取消任务，处理剩余回调并保存记录"]
+%% 范围：furica-orchestrator；仅连接现有直接子模块。
+%% 上层：../overview.mmd
+%% 依据：furica-orchestrator/src/lib.rs; furica-orchestrator/src/bootstrap/mod.rs; furica-orchestrator/src/facade/mod.rs; furica-orchestrator/src/infrastructure/mod.rs
+%% 下钻：bootstrap.mmd; facade/flow.mmd; configuration/flow.mmd; prompts/flow.mmd; infrastructure/flow.mmd; voice.mmd
+flowchart LR
+    caller["外部：内嵌调用方"]:::external
+    bootstrap["bootstrap<br/>启动与运行资源准备"]
+    facade["facade<br/>内嵌入口与应用编排"]
+    configuration["configuration<br/>配置规则与模型选择"]
+    prompts["prompts<br/>提示词构造"]
+    infrastructure["infrastructure<br/>能力装配、音频、模板读取与存储"]
+    voice["voice<br/>转写文字清理"]
+    executor["外部：Executor"]:::external
+    bootstrap -->|"读取、装配与初始化"| infrastructure
+    bootstrap -->|"校验启动配置"| configuration
+    bootstrap -->|"创建应用并开放入口"| facade
+    caller <-->|"请求、输入、结果、音频与控制通知"| facade
+    facade <-->|"配置校验与模型选择"| configuration
+    facade <-->|"构造提示词"| prompts
+    facade <-->|"资源、记录与音频交付"| infrastructure
+    facade <-->|"转写清理"| voice
+    facade <-->|"任务提交、控制、反馈与回调"| executor
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;

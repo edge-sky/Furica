@@ -1,44 +1,21 @@
-%% furica-executor 总体流程
-%% 对应目录：furica-executor/
-%% 任务执行主路径与已确认的目标约束；现有任务契约见 furica-executor/src/tasks/ports.rs。
-%% 设计依据：用户确认 Executor 采用会话无关的任务驱动执行模式，关注上下文与所用模型，通过统一调度器执行。
-%% Session 归属、历史选择、上下文组织与模型装配由 Orchestrator 负责。
-%% Executor 接收 Orchestrator 提供的任务、已组装上下文与所用模型；结果的业务归属和呈现方式由 Orchestrator 处理。
-%% 已确认：一次完整请求作为一个任务；多轮模型调用、工具执行与结果回填均在该任务内完成。
-%% 已确认：统一调度器允许多个任务并发执行，暴露取消任务、查看任务与 Steering 接口。
-%% 本次确认：直接与用户交互的任务由 Orchestrator 保证单活，协调 Steering 或新建；Executor 的统一调度器继续承载子任务与内部任务。
-%% 本次确认：可调用创建子任务的内置方法；由 Orchestrator 组织子任务并提交 Executor，完成事件携结构化信息返回当前 Router，完成事件携带父子任务、Session、终态和结果；Router 判断忽略、Steering 或回复。
-%% 本次确认：Shell 点击 / VAD 起声中断此次回答的输出，由 Orchestrator 清音频队列并通知 Shell；执行任务管理是独立流程。
-%% 已确认：任务通过回调响应执行状态、阶段性信息、音频流及执行结果，由 Orchestrator 关联业务用途。
-%% 已确认：Steering 等待当前模型调用结束，将补充指令用于同一任务的后续执行。
-%% 已确认：供应商列表、默认模型及用途覆盖由 Orchestrator 管理；Executor 不读取配置或重新解析模型选择。
-%% 已确认：模型实例在提交任务时固定；Orchestrator 后续切换默认或用途选择不改变现有任务的模型。
-%% 本图定义职责与执行路径；任务对象与调度实现分别位于 tasks/ports.rs、tasks/application。
-flowchart TD
-    orchestrator["Orchestrator 提交执行任务<br/>提供已组装上下文与已选定的模型实例<br/>提交直接交互任务前保证单活"] --> accept
-
-    subgraph executor["furica-executor · 会话无关的任务执行"]
-        accept["接收执行任务"] --> scheduler["统一调度器<br/>允许多个完整请求任务并发执行"]
-        scheduler --> execute["处理一个完整请求<br/>使用给定上下文与模型"]
-        execute --> call_end["当前模型调用结束"]
-        call_end --> apply_steering["按需应用已到达的 Steering 补充指令<br/>用于同一任务的后续执行"]
-        apply_steering --> complete{"本次完整请求是否结束"}
-        complete -->|"否"| continue_request["在同一任务内继续模型或工具调用<br/>沿用提交时固定的模型，回填本任务执行结果"]
-        continue_request --> execute
-        complete -->|"是"| result["返回任务最终结果与终态"]
-        scheduler -.->|"任务执行状态"| callback["任务回调"]
-        execute -.->|"阶段性信息、音频流与执行记录"| callback
-        result -->|"最终结果与终态"| callback
-        control["任务管理接口<br/>取消任务 / 查看任务 / Steering"] -->|"取消任务或查看任务"| scheduler
-        control -->|"Steering"| steering["接收补充指令<br/>等待当前模型调用结束"]
-        steering -.->|"调用结束后生效"| apply_steering
-        feedback["接收实际执行反馈与记录保存确认"] --> scheduler
-    end
-
-    callback --> orchestrator_result["Orchestrator 按任务关联回调与业务用途<br/>完成业务记录归属、持久化或对外呈现"]
-    execute -->|"调用创建子任务的内置方法"| child["Orchestrator 创建并组织新子任务"]
-    child --> orchestrator
-    orchestrator_result -->|"子任务完成"| child_event["触发携带结构化完成信息的事件<br/>携带父子任务、Session、终态和结果进入 Router"]
-    orchestrator_selection["Orchestrator 切换默认或用途模型选择"] -.->|"仅后续提交的新任务读取"| orchestrator
-    orchestrator_control["Orchestrator 调用任务管理接口"] --> control
-    orchestrator_feedback["Orchestrator 提供实际执行反馈与保存确认"] --> feedback
+%% 范围：furica-executor；任务执行与既有能力/记录模块之间的交互。
+%% 上层：../overview.mmd
+%% 依据：furica-executor/src/lib.rs; furica-executor/src/tasks/application/mod.rs; furica-executor/src/sessions/mod.rs; furica-executor/src/playback.rs
+%% 下钻：tasks/flow.mmd
+flowchart LR
+    caller["外部：Orchestrator"]:::external
+    tasks["tasks<br/>会话无关的任务执行"]
+    sessions["sessions<br/>Session / ACP 记录与执行能力"]
+    text_model["text_model<br/>文本模型契约与调用校验"]
+    stt["stt<br/>识别契约与调用校验"]
+    tts["tts<br/>合成契约与流校验"]
+    audio["audio<br/>音频帧与格式规则"]
+    playback["playback<br/>播放进度与交付契约"]
+    caller <-->|"提交、控制、反馈与回调"| tasks
+    caller <-->|"业务上下文记录与 ACP 执行"| sessions
+    tasks <-->|"文本生成"| text_model
+    tasks <-->|"完整片段识别"| stt
+    tasks <-->|"流式音频合成"| tts
+    stt & tts -->|"复用音频规则"| audio
+    tasks -->|"校验播放反馈"| playback
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;

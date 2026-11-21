@@ -1,0 +1,11 @@
+%% 范围：独立 STT/TTS 与内置 VAD 的现有配置规则。
+%% 上层：flow.mmd
+%% 依据：furica-orchestrator/src/configuration/application/voice.rs; furica-orchestrator/src/configuration/application/credentials.rs; furica-orchestrator/src/configuration/application/validation.rs
+flowchart LR
+    config["语音配置"] --> stt["speech.stt：独立识别能力配置<br/>选择云端或已实现本地能力"]
+    config --> tts["speech.tts：独立合成能力配置<br/>选择云端；本地 TTS 仅预留"]
+    config --> vad["speech.vad：固定内置 VAD<br/>起止阈值、起声确认与停顿等待时间<br/>缺省沿用默认，不要求模型路径"]
+    stt & tts & vad --> validate["校验启用能力的参数与凭证<br/>云端 API Key 明文直配，不读取凭证环境变量"]
+    validate --> result["返回现有配置或具体字段错误"]
+    tts -.-> local["外部：本地 TTS 统一 ONNX 接入（预留）"]:::future
+    classDef future fill:#f6f6f6,stroke:#999,stroke-dasharray:5 5,color:#666;

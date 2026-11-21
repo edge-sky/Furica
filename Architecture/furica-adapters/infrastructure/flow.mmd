@@ -1,0 +1,15 @@
+%% 范围：适配器共用基础设施；不反向依赖具体供应商模块。
+%% 上层：../flow.mmd
+%% 依据：furica-adapters/src/infrastructure/mod.rs; furica-adapters/src/infrastructure/http.rs; furica-adapters/src/infrastructure/speech.rs; furica-adapters/src/infrastructure/text/mod.rs
+flowchart LR
+    adapters["外部：文本与云端语音适配器"]:::external
+    http["http<br/>端点、鉴权、HTTP、取消与错误处理"]
+    speech["speech<br/>语音请求、WAV / Base64 与 PCM 转换"]
+    text["text<br/>来源标识、资源边界与有界 SSE"]
+    service["外部：云服务"]:::external
+    adapters <-->|"HTTP 请求与响应"| http
+    adapters <-->|"语音与音频转换"| speech
+    adapters <-->|"文本转换与流读取"| text
+    speech & text -->|"复用取消、鉴权或响应状态检查"| http
+    http <-->|"网络传输"| service
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;

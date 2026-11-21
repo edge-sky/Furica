@@ -1,0 +1,28 @@
+%% 范围：Shell 语音包装；Orchestrator 与平台均为黑盒边界。
+%% 上层：flow.mmd
+%% 依据：furica-shell/src-tauri/src/application/voice.rs; furica-shell/src-tauri/src/platform/macos/mod.rs; furica-shell/ui/app.js
+flowchart TD
+    open["接收开启语音意图"] --> check["请求设备权限并检查可用状态"]
+    check <-->|"平台准备、失败与资源释放"| platform["外部：平台音频能力"]:::external
+    check --> channel["开启不绑定 Session 的语音通道"]
+    channel <-->|"通道、心跳与状态"| orchestrator["外部：Orchestrator 语音接口"]:::external
+    channel --> capture["接收平台采集音频"]
+    platform --> capture
+    capture --> paused{"按住暂停收音"}
+    paused -->|"是"| discard["丢弃新音频，保持通道与心跳<br/>不补空帧；松开或失焦恢复"]
+    paused -->|"否"| upload["上传 16 kHz 单声道 PCM16LE"]
+    discard --> capture
+    upload --> orchestrator
+    orchestrator --> receive["接收音频、播放代次与控制通知"]
+    receive --> valid{"代次有效且未被打断"}
+    valid -->|"是"| play["请求平台真实播放；按设备容量节流"]
+    play --> platform
+    platform --> feedback["采集真实播放进度<br/>不以接收完成代替播放完成"]
+    feedback --> orchestrator
+    valid -->|"否 / 收到打断通知"| stop["停止播放并清空设备缓冲<br/>丢弃迟到旧输出，通知 UI 停止旧文本"]
+    stop --> platform
+    stop --> feedback
+    system["关闭、设备丢失或系统生命周期事件"] --> cleanup["报告状态并释放本机资源<br/>允许恢复时重新检查，不重放旧音频"]
+    cleanup --> platform
+    cleanup --> orchestrator
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;

@@ -1,0 +1,11 @@
+%% 范围：Orchestrator facade；内嵌用例与错误。
+%% 上层：../flow.mmd
+%% 依据：furica-orchestrator/src/facade/mod.rs; furica-orchestrator/src/facade/application/mod.rs; furica-orchestrator/src/facade/error.rs
+%% 下钻：application/flow.mmd
+flowchart LR
+    embedded["外部：内嵌 Shell"]:::external
+    application["application<br/>统一应用用例"]
+    error["error<br/>统一错误表达"]
+    embedded <-->|"直接调用与事件订阅"| application
+    application -->|"报告错误"| error
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;

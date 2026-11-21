@@ -1,41 +1,20 @@
-%% furica-local 总体流程
-%% 对应目录：furica-local/
-%% 依据：furica-local/src/lib.rs; furica-local/src/onnx/mod.rs; furica-local/src/vad/infrastructure/model.rs; furica-local/src/vad/domain/trigger.rs; furica-local/src/asr/infrastructure/mod.rs
-%% VAD 与可选 ASR 是独立能力；音频采集、格式转换、缓存与语音段组合由调用方负责。
-%% 已确认：Orchestrator 使用内置 VAD；STT/TTS 各自独立配置，允许本地实现。
-%% 已确认：预留统一 ONNX 推理接入，供后续本地 TTS 复用；不在本图定义张量对象、接口签名或具体 TTS 模型。
-%% 公共 ONNX 基础设施复用模型加载与 Runtime 会话；各模型的预处理、张量契约与结果解码留在对应能力实现中。
-%% 虚线 TTS 路径为预留能力，不表示已有可激活的本地 TTS 实现。
-flowchart TD
-    caller["Orchestrator 装配本地语音能力"] --> builtin["加载内置 Silero VAD<br/>无需用户选择供应商或配置模型路径"]
-    caller -->|"STT 选择本地模型"| load_stt["加载 SenseVoice 模型与词表<br/>检查模型契约并预热"]
-
-    subgraph infrastructure["furica-local · 公共推理基础设施"]
-        onnx["统一 ONNX 推理接入边界<br/>共享模型加载与 Runtime 会话<br/>为本地 TTS 预留复用入口"]
-    end
-    builtin -.->|"复用 ONNX 基础设施"| onnx
-    load_stt -.->|"复用 ONNX 基础设施"| onnx
-
-    builtin --> frames["接收调用方准备好的连续音频帧"]
-    frames --> detect["VAD 模型执行语音概率推理"]
-    detect --> trigger["VAD 领域规则确认语音边界"]
-    trigger --> boundary["返回概率与可选语音开始、结束事件"]
-    boundary --> collect["调用方继续输入或组合完整语音段"]
-    collect -->|"继续检测"| frames
-    collect -->|"选择本地识别"| utterance
-    load_stt --> utterance["通过 Executor STT 端口接收并检查完整语音段"]
-    utterance --> available{"本地推理能力可用"}
-    available -->|"否"| busy["返回忙碌，由调用方安排后续处理"]
-    available -->|"是"| recognize["准备语音特征并执行本地识别"]
-    recognize --> text["按识别模型规则解码为最终文字"]
-    text --> result["返回调用方并释放本次推理占用"]
-    cancel["取消或执行失败"] --> stop["停止当前处理并报告结果，必要时重置"]
-
-    caller -.->|"本地 TTS 接入预留"| tts["本地 TTS 能力实现（预留）<br/>复用 Executor TTS 端口"]
-    tts -.->|"模型加载与推理接入"| onnx
-    tts -.-> prepare["按具体 TTS 模型进行文本预处理（预留）"]
-    prepare -.-> synthesize["通过 ONNX Runtime 执行合成（预留）"]
-    synthesize -.-> pcm["按模型规则解码音频并回传 Executor（预留）"]
-
+%% 范围：furica-local；本地能力与公共 ONNX 基础设施的交互。
+%% 上层：../overview.mmd
+%% 依据：furica-local/src/lib.rs; furica-local/src/onnx/mod.rs; furica-local/src/vad/mod.rs; furica-local/src/asr/mod.rs; docs/ddd-organization.md
+%% 下钻：vad/flow.mmd; asr/flow.mmd
+flowchart LR
+    assembly["外部：Orchestrator 能力装配"]:::external
+    executor["外部：Executor 能力端口"]:::external
+    vad["vad<br/>内置语音活动检测"]
+    asr["asr<br/>可选 SenseVoice STT"]
+    onnx["onnx<br/>统一模型加载与 Runtime 会话"]
+    tts["本地 TTS（预留）"]:::future
+    assembly -->|"装配内置检测能力"| vad
+    assembly -->|"启用本地识别能力"| asr
+    assembly <-->|"音频帧、概率与边界事件"| vad
+    executor <-->|"完整音频段与文字"| asr
+    vad & asr -->|"复用模型加载与会话构建"| onnx
+    tts -.->|"后续复用模型加载与推理接入"| onnx
+    tts -.->|"后续实现 TTS 契约"| executor
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;
     classDef future fill:#f6f6f6,stroke:#999,stroke-dasharray:5 5,color:#666;
-    class tts,prepare,synthesize,pcm future;

@@ -1,0 +1,15 @@
+%% 范围：配置存储与 v4、v5 到 v6 的迁移。
+%% 上层：flow.mmd
+%% 依据：furica-orchestrator/src/infrastructure/sqlite/configuration.rs; furica-orchestrator/src/infrastructure/sqlite/configuration/schema.rs; furica-orchestrator/src/infrastructure/sqlite/configuration/legacy.rs; furica-orchestrator/src/infrastructure/sqlite/configuration/models.rs; furica-orchestrator/src/infrastructure/sqlite/configuration/speech.rs
+flowchart TD
+    open["打开配置数据库"] --> version{"配置存储版本"}
+    version -->|"v4 JSON 字段"| migrate["读取配置并转换为 v6 结构化表"]
+    version -->|"v5 结构化表"| remove["移除旧服务配置列和 Origin 表"]
+    migrate & remove --> valid{"事务内校验配置并完成迁移"}
+    valid -->|"否"| rollback["回滚事务并报告错误"]
+    valid -->|"是"| preserve["保留 Session 与任务表，提交迁移"]
+    version -->|"v6"| ready["使用结构化配置表"]
+    preserve --> ready
+    ready --> read["同一读事务直接映射现有配置类型<br/>正常读写不经过 JSON"]
+    ready --> write["事务写入类型化列、列表顺序与模型外键"]
+    read & write --> result["返回配置或事务结果"]

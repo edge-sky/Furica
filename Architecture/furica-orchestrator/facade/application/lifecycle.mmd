@@ -1,0 +1,15 @@
+%% 范围：Orchestrator 退出收尾；配置资源替换由配置用例负责。
+%% 上层：flow.mmd
+%% 依据：furica-orchestrator/src/facade/application/lifecycle.rs; furica-orchestrator/src/facade/application/configuration.rs; furica-orchestrator/src/infrastructure/sqlite/routing.rs
+flowchart TD
+    trigger["收到退出请求"] --> close["停止接入、新任务提交与后台维护"]
+    close --> voice["关闭语音通道"]
+    voice --> channel["外部：语音通道用例"]:::external
+    voice --> tasks["请求取消旧任务并处理剩余回调"]
+    tasks <-->|"停止任务与回调收尾"| routing["外部：任务与输出协调"]:::external
+    tasks --> resources["关闭能力资源"]
+    resources --> components["外部：能力资源"]:::external
+    resources --> persist["确认剩余 Session / ACP 与任务记录收尾结果"]
+    persist <-->|"保存与确认结果"| store["外部：记录交付与存储"]:::external
+    persist --> result["返回合并后的收尾结果"]
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;

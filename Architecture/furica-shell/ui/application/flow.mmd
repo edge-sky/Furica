@@ -1,0 +1,17 @@
+%% 范围：Shell UI 应用用例。
+%% 上层：../flow.mmd
+%% 依据：furica-shell/ui/application/configuration.js; furica-shell/ui/application/history.js; furica-shell/ui/application/tasks.js
+%% 下钻：configuration.mmd
+flowchart LR
+    page["外部：页面协调"]:::external
+    configuration["configuration<br/>配置草稿、表单与保存"]
+    history["history<br/>只读历史查询与展示"]
+    tasks["tasks<br/>执行任务查询与控制"]
+    infrastructure["外部：UI 基础设施"]:::external
+    presets["外部：供应商预设"]:::external
+    page <-->|"设置操作与状态"| configuration
+    page <-->|"历史操作与结果"| history
+    page <-->|"任务操作与状态"| tasks
+    configuration -->|"初始化新建草稿"| presets
+    configuration & history & tasks <-->|"查询、命令与返回值"| infrastructure
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;

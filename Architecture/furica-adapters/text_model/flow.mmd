@@ -1,0 +1,15 @@
+%% 范围：文本适配器；只连接直接协议模块，供应商业务选择由上层完成。
+%% 边界契约：续接来源由供应商、端点、协议与模型身份自动确定；不提供 isolation_scope 配置；失败或取消返回能力调用方。
+%% 上层：../flow.mmd
+%% 依据：furica-adapters/src/text_model/mod.rs; furica-adapters/src/text_model/openai_compatible/infrastructure/mod.rs; furica-adapters/src/text_model/openai_responses/infrastructure/mod.rs; furica-adapters/src/text_model/anthropic/infrastructure/mod.rs; furica-adapters/src/infrastructure/text/codec.rs
+flowchart LR
+    caller["外部：已绑定模型的能力调用方"]:::external
+    compatible["openai_compatible<br/>Chat Completions 协议"]
+    responses["openai_responses<br/>Responses 协议"]
+    anthropic["anthropic<br/>Anthropic 协议"]
+    infrastructure["外部：共用文本传输与编解码"]:::external
+    service["外部：所配置协议端点"]:::external
+    caller <-->|"请求、模型事件、续接材料与结果"| compatible & responses & anthropic
+    compatible & responses & anthropic <-->|"请求编码、来源校验与有界流读取"| infrastructure
+    compatible & responses & anthropic <-->|"协议请求与响应"| service
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;

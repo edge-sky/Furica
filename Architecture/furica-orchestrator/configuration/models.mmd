@@ -1,0 +1,14 @@
+%% 范围：文本供应商目录、模型引用与用途选择规则。
+%% 上层：flow.mmd
+%% 依据：furica-orchestrator/src/configuration/application/models.rs; furica-orchestrator/src/configuration/application/validation.rs; furica-orchestrator/src/infrastructure/components/build.rs
+flowchart TD
+    providers["models.providers：供应商 1:n 文本模型<br/>供应商绑定名称、base_url、API 协议与共享明文 API Key"] --> catalog["每个模型保留标识与能力参数<br/>同品牌可按地址或协议建多个供应商"]
+    catalog --> references["校验 models.default 与 models.overrides 的引用"]
+    request["接收文本任务用途"] --> override{"该用途存在模型覆盖"}
+    override -->|"是"| specific["解析 models.overrides 对应引用"]
+    override -->|"否"| fallback["解析独立 models.default 引用"]
+    specific & fallback --> resolve["定位供应商与其下模型"]
+    references --> resolve
+    resolve --> assembly["外部：能力装配<br/>构建对应协议的模型实例"]:::external
+    assembly --> bind["外部：任务提交边界<br/>固定本任务模型；后续切换只影响新任务"]:::external
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;

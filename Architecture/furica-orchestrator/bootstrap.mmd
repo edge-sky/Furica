@@ -1,0 +1,13 @@
+%% 范围：Orchestrator 启动；不展开被调用模块。
+%% 上层：flow.mmd
+%% 依据：furica-orchestrator/src/bootstrap/mod.rs; furica-shell/src-tauri/src/main.rs
+flowchart TD
+    start["准备数据目录与独占访问"] --> config["读取初始化或已保存配置"]
+    config <-->|"配置读写"| store["外部：基础设施存储"]:::external
+    config --> validate["请求校验配置与提示词"]
+    validate <-->|"校验结果"| rules["外部：配置规则"]:::external
+    validate --> assemble["请求装配运行能力"]
+    assemble <-->|"能力与资源"| components["外部：能力装配"]:::external
+    assemble --> create["创建统一应用并交付运行资源"]
+    create --> facade["外部：内嵌应用入口"]:::external
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;

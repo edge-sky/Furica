@@ -1,0 +1,21 @@
+%% 范围：Orchestrator 语音任务编排；设备、VAD、Executor 内部均不展开。
+%% 上层：flow.mmd
+%% 依据：furica-orchestrator/src/facade/application/routing/voice.rs; furica-orchestrator/src/voice/domain.rs; furica-orchestrator/src/infrastructure/audio/mod.rs
+flowchart TD
+    channel["外部：语音通道"]:::external --> pcm["持续接收 PCM；输入与输出独立运行"]
+    pcm --> segmenter["外部：有界音频分段"]:::external
+    segmenter -->|"起声"| output["外部：统一输出打断"]:::external
+    segmenter -->|"完整原始 PCM 段"| stt["固定独立 STT 实例，组织识别任务"]
+    stt --> tasks["外部：任务协调"]:::external
+    tasks -->|"转写结果"| clean["请求保守清理犹豫声"]
+    clean <-->|"清理与有效性结果"| rules["外部：转写清理规则"]:::external
+    clean --> valid{"清理后有效"}
+    valid -->|"为空或仅标点"| discard["丢弃本段"]
+    valid -->|"有效文字"| router["外部：统一输入路由"]:::external
+    speak["收到 speak 工具调用"] --> tts["固定独立 TTS 实例，组织合成任务"]
+    tts --> tasks
+    tasks -->|"音频流与任务状态"| delivery["关联回答、语音任务与代次"]
+    delivery --> output
+    channel -->|"真实播放反馈"| feedback["核对所属语音任务并转交"]
+    feedback --> tasks
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;

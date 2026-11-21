@@ -1,0 +1,14 @@
+%% 范围：VAD；采集、重采样、缓存和完整语音段组合由调用方负责。
+%% 上层：../flow.mmd
+%% 依据：furica-local/src/vad/mod.rs; furica-local/src/vad/domain/trigger.rs; furica-local/src/vad/infrastructure/model.rs
+flowchart LR
+    caller["外部：音频分段调用方"]:::external
+    infrastructure["infrastructure<br/>Silero 推理与模型状态"]
+    domain["domain<br/>概率阈值与起止边界确认规则"]
+    onnx["外部：ONNX 基础设施"]:::external
+    caller -->|"连续音频帧，16 kHz 单声道 PCM16"| infrastructure
+    infrastructure -->|"模型加载与会话构建"| onnx
+    infrastructure -->|"语音概率"| domain
+    domain -->|"概率与可选起止事件，边界使用样本偏移"| caller
+    caller -->|"finish / reset；推理失败后需 reset"| domain & infrastructure
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;

@@ -1,0 +1,15 @@
+%% 范围：Shell 平台适配；只有 macOS 已实现。
+%% 上层：../flow.mmd
+%% 依据：furica-shell/src-tauri/src/platform/mod.rs; furica-shell/src-tauri/src/platform/macos/mod.rs; furica-shell/src-tauri/src/platform/macos/MacAudio.swift; furica-shell/src-tauri/src/platform/macos/files.rs
+flowchart LR
+    caller["外部：Shell UI 与应用包装"]:::external
+    macos["macOS<br/>权限、采集、AEC、重采样、播放与路径选择"]
+    windows["Windows（规划）"]:::future
+    android["Android（规划）"]:::future
+    ios["iOS（规划）"]:::future
+    system["外部：系统 API 与设备"]:::external
+    caller <-->|"能力调用与结果"| macos
+    macos <-->|"设备与系统交互"| system
+    caller -.->|"后续适配"| windows & android & ios
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;
+    classDef future fill:#f6f6f6,stroke:#999,stroke-dasharray:5 5,color:#666;

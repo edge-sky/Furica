@@ -1,0 +1,36 @@
+%% 范围：Router 的输入归属、主任务接入与描述维护。
+%% 上层：flow.mmd
+%% 依据：furica-orchestrator/src/facade/application/routing/router.rs; furica-orchestrator/src/facade/application/routing/output.rs; docs/orchestrator-executor-task-refactor.md
+flowchart TD
+    input["用户输入不预绑定 Session<br/>Session 对用户不可见；历史查询不改变归属"] --> serial["串行处理归属判断、提交与主任务标志发布"]
+    serial --> active{"主任务仍在运行"}
+    active -->|"是"| steer["补充当前主任务<br/>不重新判断归属"]
+    steer --> tasks["外部：任务协调"]:::external
+    active -->|"否 / 已终态"| materials["准备本次输入、temp 对话、最近可见交互<br/>读取当前可用描述，不等待异步更新"]
+    materials --> judge["请求归属判断任务"]
+    judge --> tasks
+    tasks -->|"归属判断结果"| decision{"解析判断结果"}
+    decision -->|"已有话题"| existing["选择可用的内部 Session"]
+    decision -->|"新话题"| create["创建内部 Session"]
+    decision -->|"归属不明"| temporary["创建或继续 temp<br/>准备澄清上下文，暂不执行原诉求"]
+    decision -->|"结果无效"| error["报告错误，不猜测归属"]
+    existing & create --> resolved{"是否存在待合并的 temp"}
+    resolved -->|"是"| summary["请求总结 temp<br/>保留原始诉求、澄清结果与未执行事项"]
+    summary --> tasks
+    tasks -->|"temp 总结结果"| merged["总结完成后合入目标 Session"]
+    merged --> reply
+    resolved -->|"否"| reply["组织目标 Session 的本轮回复请求"]
+    temporary --> clarification["组织澄清询问请求"]
+    reply & clarification --> submit["经任务协调提交主任务<br/>更新唯一主任务标志"]
+    submit --> tasks
+    tasks -->|"主任务终态"| terminal["主任务完成、失败或取消后释放占用"]
+    tasks -->|"用户可见回复完成"| visible["业务回复或澄清询问的用户可见回复结束"]
+    visible -.-> maintenance["异步请求描述维护判断"]
+    maintenance --> tasks
+    tasks -->|"描述判断结果"| update{"描述值得更改"}
+    update -->|"否"| done["结束维护"]
+    update -->|"是"| description["请求生成描述"]
+    description --> tasks
+    tasks -->|"描述生成结果"| save["上下文未变化时保存新描述<br/>结束维护，不递归触发维护"]
+    save --> done
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;
