@@ -39,8 +39,22 @@ pub enum MessageContent {
     ToolResult(Uuid),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageCategory {
+    UserInput,
+    Event,
+    ExecutionResult,
+    #[default]
+    Record,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Message {
+    #[serde(default)]
+    pub category: MessageCategory,
+    #[serde(default)]
+    pub tags: std::collections::BTreeSet<String>,
     pub id: Uuid,
     pub session_id: Uuid,
     /// None selects the one main-model context of the business session.

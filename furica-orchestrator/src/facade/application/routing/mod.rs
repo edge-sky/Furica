@@ -1,14 +1,16 @@
 //! Orchestrator-owned routing, context assembly and task-to-business association.
+mod conversation;
 mod events;
 mod output;
-mod router;
+mod recognition;
 mod tasks;
 mod tools;
 mod voice;
 
 use super::*;
+use crate::router::deliver;
 use furica_executor::tasks::TaskScheduler;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 
 pub(super) struct Routing {
     pub primary: StdMutex<Option<Arc<output::AnswerOutput>>>,
@@ -20,10 +22,10 @@ pub(super) struct Routing {
     pub speech: Arc<Mutex<()>>,
     pub scheduler: TaskScheduler,
     pub ingress: Mutex<()>,
+    pub waiting_for_capacity: AtomicBool,
+    pub tagging: Mutex<()>,
     pub receivers: Mutex<Vec<(CancellationToken, JoinHandle<()>)>>,
     pub contexts: Mutex<HashMap<Uuid, SessionManager>>,
-    pub locks: Mutex<HashMap<Uuid, Arc<Mutex<()>>>>,
-    pub recent: Mutex<VecDeque<furica_executor::text_model::ModelMessage>>,
     pub associations: StdMutex<HashMap<Uuid, (Option<Uuid>, &'static str)>>,
 }
 impl Routing {
@@ -42,10 +44,10 @@ impl Routing {
             speech: Arc::new(Mutex::new(())),
             scheduler: TaskScheduler::new(capacity)?,
             ingress: Mutex::new(()),
+            waiting_for_capacity: AtomicBool::new(false),
+            tagging: Mutex::new(()),
             receivers: Mutex::new(Vec::new()),
             contexts: Mutex::new(HashMap::new()),
-            locks: Mutex::new(HashMap::new()),
-            recent: Mutex::new(VecDeque::new()),
             associations: StdMutex::new(HashMap::new()),
         })
     }

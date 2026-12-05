@@ -1,7 +1,7 @@
 %% 范围：furica-orchestrator；仅连接现有直接子模块。
 %% 上层：../overview.mmd
 %% 依据：furica-orchestrator/src/lib.rs; furica-orchestrator/src/bootstrap/mod.rs; furica-orchestrator/src/facade/mod.rs; furica-orchestrator/src/infrastructure/mod.rs
-%% 下钻：bootstrap.mmd; facade/flow.mmd; configuration/flow.mmd; prompts/flow.mmd; infrastructure/flow.mmd; voice.mmd
+%% 下钻：bootstrap.mmd; facade/flow.mmd; configuration/flow.mmd; prompts/flow.mmd; infrastructure/flow.mmd; voice.mmd; router.mmd
 flowchart LR
     caller["外部：内嵌调用方"]:::external
     bootstrap["bootstrap<br/>启动与运行资源准备"]
@@ -10,6 +10,8 @@ flowchart LR
     prompts["prompts<br/>提示词构造"]
     infrastructure["infrastructure<br/>能力装配、音频、模板读取与存储"]
     voice["voice<br/>转写文字清理"]
+    router["router<br/>向指定通道按值投递"]
+    caller & facade -->|"目标与对象"| router
     executor["外部：Executor"]:::external
     bootstrap -->|"读取、装配与初始化"| infrastructure
     bootstrap -->|"校验启动配置"| configuration

@@ -8,7 +8,7 @@ flowchart LR
     text_model["text_model<br/>文本协议适配"]
     aliyun["aliyun<br/>阿里云 STT / TTS"]
     volcengine["volcengine<br/>火山 STT / TTS"]
-    acp["acp<br/>Agent 协议适配"]
+    acp["acp<br/>本地 Agent"]
     infrastructure["infrastructure<br/>共用传输与编解码"]
     assembly -->|"确定配置并构造"| text_model & aliyun & volcengine & acp
     caller <-->|"能力请求、事件与结果"| text_model & aliyun & volcengine & acp

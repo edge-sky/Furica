@@ -514,7 +514,8 @@ async fn external_v1_agent_opens_and_closes() {
         last_activity_ms: 0,
         error: None,
     };
-    let executor = AcpExecutor::new(config).unwrap();
+    let executor =
+        AcpExecutor::in_workspace(config, Vec::new(), directory.path().to_owned()).unwrap();
     let (sender, inputs) = mpsc::unbounded_channel();
     let (events, mut receiver) = mpsc::channel(64);
     let cancel = CancellationToken::new();
@@ -524,7 +525,7 @@ async fn external_v1_agent_opens_and_closes() {
         tokio::select! {
             result = &mut execution => panic!("agent exited before opening: {result:?}"),
             event = receiver.recv() => match event {
-                Some(ExecutionEvent::Opened { remote_session_id }) => assert!(!remote_session_id.is_empty()),
+                Some(ExecutionEvent::Opened { remote_session_id, .. }) => assert!(!remote_session_id.is_empty()),
                 event => panic!("expected session open: {event:?}"),
             }
         }

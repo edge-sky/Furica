@@ -1,7 +1,7 @@
 use super::*;
 use async_trait::async_trait;
 use furica_executor::{
-    sessions::{MessageSource, MessageState},
+    sessions::{MessageCategory, MessageSource, MessageState},
     tasks::{TaskCallback, TaskEvent, TaskRequest, TaskResult, TaskSnapshot},
     text_model::{ModelMessage, ModelRequest},
 };
@@ -14,15 +14,51 @@ struct Callback {
     model_source: Option<String>,
     manager: Option<SessionManager>,
     task_id: Arc<std::sync::OnceLock<Uuid>>,
-    output: Option<Arc<super::output::AnswerOutput>>,
-    speech: Option<(String, u64)>,
+    output: super::output::TaskOutput,
+    input: Option<Uuid>,
+    loaded: Mutex<std::collections::HashSet<Uuid>>,
+    last_assistant: StdMutex<Option<Uuid>>,
     truncated: AtomicBool,
-    speech_guard: Mutex<Option<tokio::sync::OwnedMutexGuard<()>>>,
 }
 #[async_trait]
 impl TaskCallback for Callback {
+    async fn load_context(
+        &self,
+        steering: Option<Uuid>,
+        limit: usize,
+        bytes: usize,
+    ) -> furica_executor::Result<Vec<ModelMessage>> {
+        let Some(input) = steering.or(self.input) else {
+            return Ok(Vec::new());
+        };
+        let host = self
+            .orchestrator
+            .upgrade()
+            .ok_or(furica_executor::Error::Closed)?;
+        let mut loaded = self.loaded.lock().await;
+        let seen = loaded.clone();
+        let classify = self.purpose == "tag";
+        let records = host
+            .database(move |s| s.load_memory(input, classify, &seen, limit, bytes))
+            .await
+            .map_err(|e| furica_executor::Error::State(e.to_string()))?;
+        let mut messages = Vec::with_capacity(records.len());
+        for (id, m) in records {
+            loaded.insert(id);
+            messages.push(m);
+        }
+        if steering.is_none()
+            && self.purpose == "reply"
+            && let Some(unheard) = host
+                .unheard_context(self.owner.unwrap())
+                .map_err(|e| furica_executor::Error::State(e.to_string()))?
+        {
+            messages.insert(0, ModelMessage::ExecutionContext(unheard));
+        }
+        Ok(messages)
+    }
     async fn steering_context(&self, _id: Uuid) -> furica_executor::Result<Option<Value>> {
-        let Some(output) = &self.output else {
+        let Some(output) = &self.output.answer else {
             return Ok(None);
         };
         let orchestrator = self
@@ -59,130 +95,86 @@ impl TaskCallback for Callback {
                 .map_err(failure)?;
         }
         match event {
-            TaskEvent::Model(furica_executor::text_model::ModelEvent::Finished { reason, .. }) => {
-                self.truncated.store(reason == furica_executor::text_model::FinishReason::Truncated, Ordering::Release);
-            }
-            TaskEvent::State(furica_executor::tasks::TaskState::Running) if self.speech.is_some() => {
-                let serial = orchestrator.routing.output_serial.lock().await;
-                let (text, generation) = self.speech.as_ref().unwrap();
-                let answer = self.output.as_ref().unwrap();
-                let stopped = answer.interrupted.load(Ordering::Acquire)
-                    || answer.generation.load(Ordering::Acquire) != *generation;
-                {
-                    let mut speeches = orchestrator.routing.speeches.lock().map_err(|_| furica_executor::Error::Closed)?;
-                    if speeches.len() >= orchestrator.config().limits.channel_capacity {
-                        let old = speeches.iter().find(|(_, s)| s.terminal && s.recorded_ms.is_some()).map(|(id, _)| *id);
-                        if let Some(old) = old { speeches.remove(&old); }
-                    }
-                    speeches.insert(id, super::output::SpeechDelivery {
-                        answer: answer.clone(), generation: *generation, text: text.clone(),
-                        generated_samples: 0, sample_rate: 16000, played_ms: 0,
-                        stopped, terminal: false, recorded_ms: None,
-                    });
-                }
-                if stopped {
-                    orchestrator.routing.scheduler.interrupt_speech(id)?;
-                    orchestrator.save_unheard().await.map_err(failure)?;
-                } else {
-                    drop(serial);
-                    let guard = orchestrator.routing.speech.clone().lock_owned().await;
-                    *self.speech_guard.lock().await = Some(guard);
-                    if !answer.interrupted.load(Ordering::Acquire)
-                        && answer.generation.load(Ordering::Acquire) == *generation {
-                        orchestrator.routing.playback.send_modify(|state| state.active = true);
-                    }
-                }
-            }
-            TaskEvent::Audio(audio) => {
-                let chunks = {
-                    let mut speeches = orchestrator.routing.speeches.lock().map_err(|_| furica_executor::Error::Closed)?;
-                    let speech = speeches.get_mut(&id).ok_or(furica_executor::Error::Closed)?;
-                    if speech.stopped { return Ok(()); }
-                    let mut chunks = Vec::new();
-                    for samples in audio.samples.chunks(3200) {
-                        speech.generated_samples += samples.len() as u64;
-                        speech.sample_rate = audio.sample_rate;
-                        chunks.push(PlaybackChunk { generation: speech.generation,
-                            position: furica_executor::playback::PlaybackPosition {
-                                item_id: id.to_string(), content_index: 0,
-                                played_ms: (speech.generated_samples * 1000 / u64::from(audio.sample_rate)) as u32,
-                            }, sample_rate: audio.sample_rate, samples: samples.to_vec() });
-                    }
-                    chunks
-                };
-                let (queue, cancel) = orchestrator.delivery.lock().map_err(|_| furica_executor::Error::Closed)?
-                    .as_ref().map(|(_, queue, cancel)| (queue.clone(), cancel.clone())).ok_or(furica_executor::Error::Closed)?;
-                for chunk in chunks {
-                    tokio::select! { biased;
-                        _ = cancel.cancelled() => return Err(furica_executor::Error::Cancelled),
-                        result = queue.send(chunk) => result?,
-                    }
-                }
+            TaskEvent::Model(furica_executor::text_model::ModelEvent::Finished {
+                reason, ..
+            }) => {
+                self.truncated.store(
+                    reason == furica_executor::text_model::FinishReason::Truncated,
+                    Ordering::Release,
+                );
             }
             TaskEvent::Record { sequence, message } => {
                 let journal = message.clone();
-                orchestrator.database(move |store| store.receive_task(id, sequence, &journal)).await.map_err(failure)?;
-                if self.purpose != "subtask" && let (Some(manager), Some(owner)) = (&self.manager, self.owner) {
-                    let already_saved = if let (Some(output), ModelMessage::User(text)) = (&self.output, &message) {
-                        let mut pending = output.steered.lock().await;
-                        if pending.front() == Some(text) { pending.pop_front(); true } else { false }
-                    } else { false };
-                    if !already_saved {
-                        let source = match &message {
-                            ModelMessage::Assistant(_) => MessageSource::Model { source: self.model_source.clone().unwrap_or_default() },
-                            ModelMessage::User(_) => MessageSource::UserText,
-                            _ => MessageSource::Tool { name: None },
-                        };
-                        let state = if matches!(&message, ModelMessage::Assistant(_)) && self.truncated.swap(false,Ordering::AcqRel) { MessageState::Interrupted } else { MessageState::Complete };
-                        manager.append_message(owner, source, message, state)?;
-                        orchestrator.receive_messages(manager).await.map_err(failure)?;
+                orchestrator
+                    .database(move |store| store.receive_task(id, sequence, &journal))
+                    .await
+                    .map_err(failure)?;
+                if self.purpose != "subtask"
+                    && let (Some(manager), Some(owner)) = (&self.manager, self.owner)
+                {
+                    let source = match &message {
+                        ModelMessage::Assistant(_) => MessageSource::Model {
+                            source: self.model_source.clone().unwrap_or_default(),
+                        },
+                        ModelMessage::User(_) => MessageSource::UserText,
+                        _ => MessageSource::Tool { name: None },
+                    };
+                    let state = if matches!(&message, ModelMessage::Assistant(_))
+                        && self.truncated.swap(false, Ordering::AcqRel)
+                    {
+                        MessageState::Interrupted
+                    } else {
+                        MessageState::Complete
+                    };
+                    let record = manager.append_message(owner, source, message, state)?;
+                    self.loaded.lock().await.insert(record.id);
+                    if record.role == furica_executor::sessions::MessageRole::Assistant {
+                        *self
+                            .last_assistant
+                            .lock()
+                            .map_err(|_| furica_executor::Error::Closed)? = Some(record.id);
                     }
+                    orchestrator
+                        .receive_messages(manager)
+                        .await
+                        .map_err(failure)?;
                 }
                 orchestrator.routing.scheduler.acknowledge(id, sequence)?;
             }
-            TaskEvent::SteeringApplied => {
-                if let Some(answer) = &self.output {
-                    orchestrator.resume_answer(answer).await.map_err(failure)?;
-                }
+            TaskEvent::Result(TaskResult::Model(response)) if self.purpose == "reply" => {
+                let output = self
+                    .output
+                    .answer
+                    .as_ref()
+                    .ok_or(furica_executor::Error::Closed)?;
+                let input = self
+                    .last_assistant
+                    .lock()
+                    .map_err(|_| furica_executor::Error::Closed)?
+                    .ok_or(furica_executor::Error::Closed)?;
+                let manager = self
+                    .manager
+                    .as_ref()
+                    .ok_or(furica_executor::Error::Closed)?;
+                manager.annotate_message(
+                    input,
+                    MessageCategory::ExecutionResult,
+                    output.tags.clone(),
+                )?;
+                orchestrator
+                    .receive_messages(manager)
+                    .await
+                    .map_err(failure)?;
+                let _ = output.result_message.set(input);
+                self.output
+                    .receive(
+                        &orchestrator,
+                        id,
+                        TaskEvent::Result(TaskResult::Model(response)),
+                    )
+                    .await?;
             }
-            TaskEvent::Model(furica_executor::text_model::ModelEvent::TextDelta { text, .. }) => {
-                if let Some(output) = &self.output && self.speech.is_none() {
-                    let _serial = orchestrator.routing.output_serial.lock().await;
-                    if !output.interrupted.load(Ordering::Acquire) {
-                        orchestrator.emit(json!({"kind":"transcript","task_id":id,"generation":output.generation.load(Ordering::Acquire),"user":false,"text":text,"final_chunk":false}));
-                    }
-                }
-            }
-            TaskEvent::Result(TaskResult::Model(response)) => {
-                if let Some(output) = &self.output {
-                    let _serial = orchestrator.routing.output_serial.lock().await;
-                    if !output.interrupted.load(Ordering::Acquire) {
-                        orchestrator.emit(json!({"kind":"transcript","task_id":id,"generation":output.generation.load(Ordering::Acquire),"user":false,"text":response.message.text(),"final_chunk":response.finish_reason != furica_executor::text_model::FinishReason::Truncated}));
-                        let mut recent = orchestrator.routing.recent.lock().await;
-                        recent.push_back(ModelMessage::Assistant(response.message));
-                        while recent.len() > 20 { recent.pop_front(); }
-                    }
-                }
-            }
-            TaskEvent::State(state) => {
-                if let Some((_, generation)) = &self.speech && state.is_terminal() {
-                    {
-                        let mut speeches = orchestrator.routing.speeches.lock().map_err(|_| furica_executor::Error::Closed)?;
-                        if let Some(speech) = speeches.get_mut(&id) { speech.terminal = true; }
-                        if speeches.get(&id).is_some_and(|s| !s.stopped) { speeches.remove(&id); }
-                    }
-                    let guard = self.speech_guard.lock().await.take();
-                    if guard.is_some() {
-                        orchestrator.routing.playback.send_modify(|state| {
-                            if state.generation == *generation { state.active = false; }
-                        });
-                    }
-                    drop(guard);
-                }
-                orchestrator.emit(json!({"kind":"task_state","task_id":id,"state":format!("{state:?}")}));
-            }
-            TaskEvent::Error(_) => orchestrator.emit(json!({"kind":"error","task_id":id,"code":"task_failed","message":"task execution failed"})),
-            _ => (),
+            output => self.output.receive(&orchestrator, id, output).await?,
         }
         Ok(())
     }
@@ -193,7 +185,9 @@ impl Orchestrator {
         if let Some(manager) = contexts.get(&owner) {
             return Ok(manager.clone());
         }
-        let data = self.database(move |store| store.context(owner)).await?;
+        let data = self
+            .database(move |store| store.runtime_context(owner))
+            .await?;
         let components = self.components.current();
         let manager = SessionManager::with_agents(
             data,
@@ -223,19 +217,52 @@ impl Orchestrator {
         contexts.insert(owner, manager.clone());
         Ok(manager)
     }
-    pub(super) async fn model_task(
+    fn bind_tools(
         self: &Arc<Self>,
-        owner: Option<Uuid>,
-        purpose: &'static str,
-        messages: Vec<ModelMessage>,
-        instructions: Option<String>,
-        manager: Option<SessionManager>,
-    ) -> Result<TaskResult> {
-        let id = self
-            .submit_model_task(owner, purpose, messages, instructions, manager)
-            .await?;
-        self.wait_routed_task(id, owner).await
+        manager: SessionManager,
+        owner: Uuid,
+        answer: Option<&Arc<super::output::AnswerOutput>>,
+    ) -> super::tools::Tools {
+        use super::tools::{TaskChannel, Tools};
+        let Some(answer) = answer else {
+            return Tools::new(manager, owner, None, None);
+        };
+        let host = Arc::downgrade(self);
+        let task = answer.task_id.clone();
+        let subtask: super::tools::SubtaskChannel = Box::new(move |prompt, history| {
+            let host = host.upgrade();
+            let parent = task.get().copied();
+            Box::pin(async move {
+                let host = host.ok_or(furica_executor::Error::Closed)?;
+                let parent = parent.ok_or(furica_executor::Error::Closed)?;
+                host.create_subtask(parent, owner, prompt, history)
+                    .await
+                    .map_err(|e| furica_executor::Error::State(e.to_string()))
+            })
+        });
+        let speech_ready = self.components.current().tts.is_some()
+            && self.delivery.lock().ok().is_some_and(|delivery| {
+                delivery
+                    .as_ref()
+                    .is_some_and(|(_, _, cancel)| !cancel.is_cancelled())
+            });
+        let speech = speech_ready.then(|| -> TaskChannel {
+            let host = Arc::downgrade(self);
+            let answer = answer.clone();
+            Box::new(move |text| {
+                let host = host.upgrade();
+                let answer = answer.clone();
+                Box::pin(async move {
+                    let host = host.ok_or(furica_executor::Error::Closed)?;
+                    host.speak_task(answer, text)
+                        .await
+                        .map_err(|e| furica_executor::Error::State(e.to_string()))
+                })
+            })
+        });
+        Tools::new(manager, owner, Some(subtask), speech)
     }
+
     pub(super) async fn submit_model_task(
         self: &Arc<Self>,
         owner: Option<Uuid>,
@@ -243,12 +270,13 @@ impl Orchestrator {
         mut messages: Vec<ModelMessage>,
         instructions: Option<String>,
         manager: Option<SessionManager>,
+        input: Option<Uuid>,
     ) -> Result<Uuid> {
         let state = self.state.lock().await;
         self.usable(&state)?;
         let components = self.components.current();
         let model_purpose = match purpose {
-            "event" => "route",
+            "tag" => "route",
             "subtask" => "reply",
             purpose => purpose,
         };
@@ -272,11 +300,16 @@ impl Orchestrator {
                 });
             }
         }
-        let output = if matches!(purpose, "reply" | "clarify") {
+        let output = if purpose == "reply" {
             if self.primary_task()?.is_some() {
                 return Err(Error::conflict());
             }
-            Some(self.new_answer(owner.ok_or_else(Error::conflict)?).await?)
+            let target = input.ok_or_else(Error::conflict)?;
+            let tags = self.database(move |s| s.tags(target)).await?;
+            Some(
+                self.new_answer(owner.ok_or_else(Error::conflict)?, tags)
+                    .await?,
+            )
         } else {
             None
         };
@@ -285,12 +318,10 @@ impl Orchestrator {
             .map(|o| o.task_id.clone())
             .unwrap_or_else(|| Arc::new(std::sync::OnceLock::new()));
         let tools = manager.as_ref().map(|manager| {
-            Arc::new(super::tools::Tools::new(
-                Arc::downgrade(self),
+            Arc::new(self.bind_tools(
                 manager.clone(),
                 owner.expect("business task has owner"),
-                task_id.clone(),
-                output.clone(),
+                output.as_ref(),
             ))
         });
         let definitions = tools.as_ref().map(|t| t.definitions()).unwrap_or_default();
@@ -311,7 +342,15 @@ impl Orchestrator {
             timeout: Duration::from_millis(limits.inference_timeout_ms),
         };
         let id = self
-            .submit_routed_task_locked(request, owner, purpose, manager, output.clone(), task_id)
+            .submit_routed_task_locked(
+                request,
+                owner,
+                purpose,
+                manager,
+                output.clone(),
+                task_id,
+                input,
+            )
             .await?;
         if let Some(output) = output {
             let _ = output.task_id.set(id);
@@ -335,6 +374,7 @@ impl Orchestrator {
             manager,
             None,
             Arc::new(std::sync::OnceLock::new()),
+            None,
         )
         .await
     }
@@ -347,6 +387,7 @@ impl Orchestrator {
         manager: Option<SessionManager>,
         output: Option<Arc<super::output::AnswerOutput>>,
         task_id: Arc<std::sync::OnceLock<Uuid>>,
+        input: Option<Uuid>,
     ) -> Result<Uuid> {
         let speech = match &request {
             TaskRequest::Synthesize { text, .. } => Some((
@@ -383,21 +424,35 @@ impl Orchestrator {
                 .lock()
                 .map_err(|_| Error::conflict())?
                 .retain(|id, _| self.routing.scheduler.query(*id).is_ok());
-            self.routing.scheduler.submit(
+            let callback = Arc::new(Callback {
+                orchestrator: Arc::downgrade(self),
+                owner,
+                purpose,
+                model_source,
+                manager,
+                task_id,
+                output: super::output::TaskOutput::new(output, speech),
+                input,
+                loaded: Mutex::new(Default::default()),
+                last_assistant: StdMutex::new(None),
+                truncated: AtomicBool::new(false),
+            });
+            deliver(
+                |request| {
+                    if purpose == "tag" {
+                        self.routing.scheduler.submit_control(request, callback)
+                    } else {
+                        self.routing.scheduler.submit(request, callback)
+                    }
+                },
                 request,
-                Arc::new(Callback {
-                    orchestrator: Arc::downgrade(self),
-                    owner,
-                    purpose,
-                    model_source,
-                    manager,
-                    task_id,
-                    output,
-                    speech,
-                    truncated: AtomicBool::new(false),
-                    speech_guard: Mutex::new(None),
-                }),
-            )?
+            )
+            .map_err(|error| match error {
+                furica_executor::Error::Busy("task scheduler") if purpose == "reply" => {
+                    Error::retryable("scheduler_full", "task scheduler is full")
+                }
+                other => other.into(),
+            })?
         };
         Ok(id)
     }
@@ -446,7 +501,25 @@ impl Orchestrator {
     pub fn cancel_task(&self, id: Uuid) -> Result<()> {
         self.routing.scheduler.cancel(id).map_err(Into::into)
     }
-    pub fn steer_task(&self, id: Uuid, instruction: String) -> Result<()> {
+    pub async fn steer_task(self: &Arc<Self>, id: Uuid, instruction: String) -> Result<()> {
+        if self
+            .primary_task()?
+            .is_some_and(|main| main.task_id.get() == Some(&id))
+        {
+            return self
+                .input_from(instruction, MessageSource::UserText, Some(id))
+                .await;
+        }
+        let purpose = self
+            .routing
+            .associations
+            .lock()
+            .map_err(|_| Error::conflict())?
+            .get(&id)
+            .map(|(_, purpose)| *purpose);
+        if matches!(purpose, Some("reply" | "tag")) {
+            return Err(Error::conflict());
+        }
         self.routing
             .scheduler
             .steer(id, instruction)
@@ -490,5 +563,39 @@ impl Orchestrator {
             let _ = worker.await;
         }
         Ok(())
+    }
+}
+
+impl Orchestrator {
+    pub(super) async fn speak_task(
+        self: &Arc<Self>,
+        answer: Arc<super::output::AnswerOutput>,
+        text: String,
+    ) -> Result<Uuid> {
+        let state = self.state.lock().await;
+        self.usable(&state)?;
+        let components = self.components.current();
+        let model = components
+            .tts
+            .clone()
+            .ok_or_else(|| Error::retryable("voice_unavailable", "TTS is unavailable"))?;
+        let limits = &components.config.limits;
+        self.submit_routed_task_locked(
+            TaskRequest::Synthesize {
+                text,
+                model,
+                sample_rate: 16000,
+                max_audio: Duration::from_millis(limits.max_generated_audio_ms),
+                max_text_bytes: limits.max_context_bytes,
+                timeout: Duration::from_millis(limits.inference_timeout_ms),
+            },
+            Some(answer.owner),
+            "speech",
+            None,
+            Some(answer),
+            Arc::new(std::sync::OnceLock::new()),
+            None,
+        )
+        .await
     }
 }

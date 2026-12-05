@@ -3,7 +3,7 @@ use furica_orchestrator::{Orchestrator, facade::application::projection::task_vi
 use serde_json::Value;
 
 pub(super) async fn call(
-    orchestrator: &Orchestrator,
+    orchestrator: &std::sync::Arc<Orchestrator>,
     operation: &str,
     args: &Value,
 ) -> Result<Value, String> {
@@ -23,7 +23,7 @@ pub(super) async fn call(
             ));
         }
         "task_cancel" => orchestrator.cancel_task(id),
-        "task_steering" => orchestrator.steer_task(id, text(args, "text")?),
+        "task_steering" => orchestrator.steer_task(id, text(args, "text")?).await,
         "task_forget" => orchestrator.forget_task(id),
         _ => return Err("未知任务操作".into()),
     }

@@ -524,6 +524,25 @@ impl Memory {
             Ok(message)
         })
     }
+    pub fn annotate_message(
+        &self,
+        id: Uuid,
+        category: MessageCategory,
+        tags: std::collections::BTreeSet<String>,
+    ) -> Result<()> {
+        self.change(|data, events| {
+            let message = data
+                .messages
+                .iter_mut()
+                .find(|m| m.id == id)
+                .ok_or_else(|| missing(id))?;
+            message.category = category;
+            message.tags.extend(tags);
+            events.push(SessionEvent::MessageRecorded(message.clone()));
+            Ok(())
+        })
+    }
+
     pub fn finish_messages(&self, run: Uuid, interrupted: bool) -> Result<()> {
         self.change(|d, events| {
             for m in &mut d.messages {
@@ -583,6 +602,8 @@ pub(super) fn push_message(
     let sequence = next_sequence(d, owner)?;
     let now = now_ms();
     let message = Message {
+        category: MessageCategory::Record,
+        tags: Default::default(),
         id: Uuid::new_v4(),
         session_id: owner,
         acp_session_id: acp,

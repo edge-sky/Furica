@@ -28,7 +28,10 @@ impl Orchestrator {
             .map_err(|_| Error::storage())?
     }
 
-    async fn apply_configuration(&self, supplied: Option<OrchestratorConfig>) -> Result<()> {
+    async fn apply_configuration(
+        self: &Arc<Self>,
+        supplied: Option<OrchestratorConfig>,
+    ) -> Result<()> {
         let _update = self.components.update_lock.lock().await;
         if self.stopped.load(Ordering::Acquire) {
             return Err(Error::retryable(
@@ -64,6 +67,8 @@ impl Orchestrator {
                 .await
                 .map_err(|_| Error::storage())??;
             self.components.publish(candidate);
+            drop(_admission);
+            self.resume_waiting().await;
             self.emit(json!({"kind":"configuration_changed","applied":true}));
             return Ok(());
         }
@@ -75,6 +80,9 @@ impl Orchestrator {
         self.updating.store(true, Ordering::Release);
         let result = self.replace_components(candidate.clone(), save).await;
         self.updating.store(false, Ordering::Release);
+        if result.is_ok() {
+            self.resume_waiting().await;
+        }
         if result.is_err() {
             let _ = candidate.shutdown().await;
         }

@@ -10,7 +10,7 @@ use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-/// Context is assembled by the caller. No business session or routing purpose enters Executor.
+/// A text task may resolve additional messages through its callback at execution time.
 pub enum TaskRequest {
     Generate {
         request: ModelRequest,
@@ -68,6 +68,16 @@ pub enum TaskEvent {
 #[async_trait]
 pub trait TaskCallback: Send + Sync {
     async fn event(&self, task_id: Uuid, event: TaskEvent) -> Result<()>;
+    /// Resolve an input at execution time. None denotes the initial input.
+    /// Return optional history followed by the target, or an empty vector for a self-contained task.
+    async fn load_context(
+        &self,
+        _input: Option<Uuid>,
+        _available_messages: usize,
+        _available_bytes: usize,
+    ) -> Result<Vec<ModelMessage>> {
+        Ok(Vec::new())
+    }
     /// Let the caller assemble newly available context at the steering boundary.
     async fn steering_context(&self, _task_id: Uuid) -> Result<Option<Value>> {
         Ok(None)
@@ -78,6 +88,14 @@ pub trait TaskCallback: Send + Sync {
 #[async_trait]
 pub trait TaskTools: Send + Sync {
     async fn invoke(&self, call: ToolCall, cancel: CancellationToken) -> Result<Value>;
+    async fn invoke_with_context(
+        &self,
+        call: ToolCall,
+        cancel: CancellationToken,
+        _history: &[ModelMessage],
+    ) -> Result<Value> {
+        self.invoke(call, cancel).await
+    }
     async fn playback(&self, _position: PlaybackPosition) -> Result<()> {
         Err(crate::Error::State(
             "task has no playback capability".into(),

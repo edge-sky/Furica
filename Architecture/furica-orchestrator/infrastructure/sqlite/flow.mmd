@@ -1,15 +1,17 @@
 %% 范围：SQLite 存储；只连接配置、Session 与路由/任务记录职责。
 %% 上层：../flow.mmd
-%% 依据：furica-orchestrator/src/infrastructure/sqlite/mod.rs; furica-orchestrator/src/infrastructure/sqlite/configuration.rs; furica-orchestrator/src/infrastructure/sqlite/sessions.rs; furica-orchestrator/src/infrastructure/sqlite/routing.rs
+%% 依据：furica-orchestrator/src/infrastructure/sqlite/mod.rs; furica-orchestrator/src/infrastructure/sqlite/configuration.rs; furica-orchestrator/src/infrastructure/sqlite/sessions.rs; furica-orchestrator/src/infrastructure/sqlite/routing.rs; furica-orchestrator/src/infrastructure/sqlite/memory.rs
 %% 下钻：configuration.mmd
 flowchart LR
     caller["外部：启动与应用用例"]:::external
     configuration["configuration<br/>配置事务、版本迁移与读写"]
     sessions["sessions<br/>Session / ACP 记录及接收凭据"]
-    routing["routing<br/>Session 描述、任务状态与任务记录"]
+    memory["memory<br/>全局消息标签、待执行 ID 与上下文读取"]
+    caller <--> memory
+    routing["routing<br/>任务状态与任务记录"]
     db["外部：SQLite 数据库"]:::external
     caller <-->|"打开、读取与保存配置"| configuration
     caller <-->|"业务记录与保存确认"| sessions
     caller <-->|"查询与保存路由及任务状态"| routing
-    configuration & sessions & routing <-->|"事务读写"| db
+    configuration & sessions & routing & memory <-->|"事务读写"| db
     classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;

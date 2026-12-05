@@ -1,8 +1,5 @@
 mod support;
-use furica_executor::{
-    sessions::{MessageContent, RunState},
-    text_model::ModelMessage,
-};
+use furica_executor::{sessions::RunState, text_model::ModelMessage};
 use serde_json::json;
 use std::sync::{Arc, atomic::Ordering};
 use support::*;
@@ -54,7 +51,7 @@ async fn text_runs_model_tools_after_message_delivery_is_durable() {
 }
 
 #[tokio::test]
-async fn router_selects_isolated_contexts_without_client_session_selection() {
+async fn react_memory_excludes_messages_without_matching_tags() {
     let dir = tempfile::tempdir().unwrap();
     let model = Arc::new(Model::default());
     let execution = Arc::new(Execution::new(dir.path().join("configuration.sqlite3")));
@@ -66,28 +63,17 @@ async fn router_selects_isolated_contexts_without_client_session_selection() {
         false,
     )
     .await;
-    let a = seed_session(dir.path());
-    let b = seed_session(dir.path());
-    for (owner, input, reply) in [
-        (a.id, "private topic A", "answer A"),
-        (b.id, "private topic B", "answer B"),
+    for (tag, input, reply) in [
+        ("A", "private topic A", "answer A"),
+        ("B", "private topic B", "answer B"),
     ] {
         model.script.lock().unwrap().extend([
-            answer(&json!({"session_id":owner}).to_string()),
+            answer(&json!({"tags":[tag]}).to_string()),
             answer(reply),
-            answer("{\"update\":false}"),
+            answer(&json!({"tags":[tag]}).to_string()),
         ]);
         orchestrator.input(input.into()).await.unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(3),async {loop {let data=orchestrator.query().await.unwrap();if data.messages.iter().any(|m|matches!(&m.content,MessageContent::Model(ModelMessage::Assistant(a)) if a.text()==reply)){break;}tokio::task::yield_now().await;}}).await.unwrap();
-        until(|| {
-            model.calls.lock().unwrap().last().is_some_and(|request| {
-                request
-                    .instructions
-                    .as_ref()
-                    .is_some_and(|p| p.starts_with("Decide whether"))
-            })
-        })
-        .await;
+        until(|| model.calls.lock().unwrap().len() >= if tag == "A" { 3 } else { 6 }).await;
     }
     {
         let calls = model.calls.lock().unwrap();

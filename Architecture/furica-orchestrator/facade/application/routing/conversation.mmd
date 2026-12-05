@@ -1,0 +1,16 @@
+%% 范围：消息记忆、单活 main 与队列调度。
+%% 上层：flow.mmd
+%% 依据：furica-orchestrator/src/facade/application/routing/conversation.rs; furica-orchestrator/src/facade/application/routing/tasks.rs; furica-orchestrator/src/infrastructure/sqlite/memory.rs
+flowchart TD
+    input["键盘、语音转写或事件"] --> save["保存消息及类别"]
+    save --> tag["提交标签任务，按 ID 读取目标及其之前最近 10 条消息"]
+    tag --> queue["写回目标标签并登记消息 ID"]
+    queue --> main{"main 正在执行"}
+    main -->|"是，标签集合完全相同"| steer["插入 main，在完整工具交换后消费 ID"]
+    main -->|"是，标签不同"| wait["按输入顺序等待"]
+    main -->|"否"| start["取出队首 ID，创建 ReAct 任务"]
+    steer & start --> load["执行器回调查询 SQLite，按共同标签加载最新已处理记忆"]
+    load --> result["执行完成，保存结果消息及继承标签"]
+    result --> retag["创建结果标签任务，合并新标签"]
+    retag --> start
+    wait --> start

@@ -53,6 +53,7 @@ impl Executor for FakeExecutor {
     ) -> Result<()> {
         events
             .send(ExecutionEvent::Opened {
+                agent_id: session.agent_id.clone(),
                 remote_session_id: format!("remote-{}", session.id),
             })
             .await

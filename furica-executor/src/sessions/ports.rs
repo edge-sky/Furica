@@ -33,6 +33,7 @@ pub enum ExecutionEvent {
         error: String,
     },
     Opened {
+        agent_id: String,
         remote_session_id: String,
     },
     Update {
@@ -79,6 +80,11 @@ pub enum ExecutionEvent {
 #[async_trait]
 pub trait Executor: Send + Sync {
     fn agent_id(&self) -> &str;
+    /// A configured alternate may have opened a session requested from this binding.
+    fn has_fallback(&self, _agent_id: &str) -> bool {
+        false
+    }
+
     /// Program shutdown only. Stop accepting work and await all owned processes.
     /// SessionManager shutdown deliberately does not call this method.
     async fn shutdown(&self) -> Result<()> {

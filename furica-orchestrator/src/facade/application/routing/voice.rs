@@ -2,11 +2,7 @@
 //! recognition and reply tasks never block capture or playback delivery.
 use super::*;
 use crate::infrastructure::audio::{Boundary, Segmenter};
-use furica_executor::{
-    audio::AudioFrame,
-    stt::Utterance,
-    tasks::{TaskRequest, TaskResult},
-};
+use furica_executor::{audio::AudioFrame, stt::Utterance};
 use tokio::sync::mpsc;
 
 impl Orchestrator {
@@ -49,9 +45,8 @@ impl Orchestrator {
             components.config.limits.channel_capacity,
             generation,
         );
-        let (input_tx, mut input_rx) =
+        let (input_tx, input_rx) =
             mpsc::channel::<AudioFrame>(components.config.limits.channel_capacity);
-        let (utterance_tx, mut utterance_rx) = mpsc::channel(8);
         let lease = VoiceLease::new(owner, audio_rx, input_tx);
         let cancel = lease.cancelled.clone();
         let response = json!({"channel_id":lease.id,"voice_token":lease.token,"sample_rate":16000,"channels":1,"encoding":"pcm_s16le","next_sequence":0,"heartbeat_interval_ms":5000,"heartbeat_timeout_ms":components.config.limits.heartbeat_timeout_ms});
@@ -61,154 +56,79 @@ impl Orchestrator {
         self.routing.playback.send_modify(|state| {
             state.active = false;
         });
-        let orchestrator = Arc::downgrade(self);
-        let stop = cancel.clone();
-        tokio::spawn(async move {
-            let mut sequence = 0u64;
-            loop {
-                let frame = tokio::select! { biased; _ = stop.cancelled() => break, frame = input_rx.recv() => match frame { Some(frame) => frame, None => break } };
-                let segmenter = segmenter.clone();
-                let boundaries = tokio::task::spawn_blocking(move || {
-                    segmenter
-                        .lock()
-                        .map_err(|_| furica_executor::Error::Closed)?
-                        .process(&frame.samples)
-                })
-                .await;
-                let Ok(Ok(boundaries)) = boundaries else {
-                    stop.cancel();
-                    break;
-                };
-                for boundary in boundaries {
-                    match boundary {
-                        Boundary::Started => {
-                            if let Some(orchestrator) = orchestrator.upgrade() {
-                                if orchestrator.interrupt().await.is_err() {
-                                    stop.cancel();
-                                    break;
-                                }
-                                orchestrator.emit(json!({"kind":"speech_started"}));
-                            }
-                        }
-                        Boundary::Ended(samples) => {
-                            // STT accepts bounded audio frames with monotone capture sequence.
-                            let frames = samples
-                                .chunks(3200)
-                                .map(|samples| {
-                                    let frame = AudioFrame {
-                                        sequence,
-                                        sample_rate: 16000,
-                                        samples: samples.to_vec(),
-                                    };
-                                    sequence += 1;
-                                    frame
-                                })
-                                .collect();
-                            let utterance = Utterance {
-                                sample_rate: 16000,
-                                frames,
-                            };
-                            if utterance_tx.try_send(utterance).is_err() {
+        let recognition = self.recognition_channel(cancel.clone(), Self::accept_voice_transcript);
+        start_capture(
+            Arc::downgrade(self),
+            segmenter,
+            input_rx,
+            cancel,
+            move |segment| recognition.try_send(segment),
+        );
+        Ok(response)
+    }
+}
+
+fn start_capture(
+    orchestrator: std::sync::Weak<Orchestrator>,
+    segmenter: Arc<StdMutex<Segmenter>>,
+    mut input_rx: mpsc::Receiver<AudioFrame>,
+    stop: CancellationToken,
+    on_segment: impl Fn(Utterance) -> std::result::Result<(), mpsc::error::TrySendError<Utterance>>
+    + Send
+    + 'static,
+) {
+    tokio::spawn(async move {
+        let mut sequence = 0u64;
+        loop {
+            let frame = tokio::select! { biased; _ = stop.cancelled() => break, frame = input_rx.recv() => match frame { Some(frame) => frame, None => break } };
+            let segmenter = segmenter.clone();
+            let boundaries = tokio::task::spawn_blocking(move || {
+                segmenter
+                    .lock()
+                    .map_err(|_| furica_executor::Error::Closed)?
+                    .process(&frame.samples)
+            })
+            .await;
+            let Ok(Ok(boundaries)) = boundaries else {
+                stop.cancel();
+                break;
+            };
+            for boundary in boundaries {
+                match boundary {
+                    Boundary::Started => {
+                        if let Some(orchestrator) = orchestrator.upgrade() {
+                            if orchestrator.interrupt().await.is_err() {
                                 stop.cancel();
                                 break;
                             }
+                            orchestrator.emit(json!({"kind":"speech_started"}));
+                        }
+                    }
+                    Boundary::Ended(samples) => {
+                        // STT accepts bounded audio frames with monotone capture sequence.
+                        let frames = samples
+                            .chunks(3200)
+                            .map(|samples| {
+                                let frame = AudioFrame {
+                                    sequence,
+                                    sample_rate: 16000,
+                                    samples: samples.to_vec(),
+                                };
+                                sequence += 1;
+                                frame
+                            })
+                            .collect();
+                        let utterance = Utterance {
+                            sample_rate: 16000,
+                            frames,
+                        };
+                        if deliver(&on_segment, utterance).is_err() {
+                            stop.cancel();
+                            break;
                         }
                     }
                 }
             }
-        });
-        let orchestrator = Arc::downgrade(self);
-        tokio::spawn(async move {
-            loop {
-                let utterance = tokio::select! { biased; _ = cancel.cancelled() => break, item = utterance_rx.recv() => match item {Some(item) => item, None => break} };
-                let Some(orchestrator) = orchestrator.upgrade() else {
-                    break;
-                };
-                let components = orchestrator.components.current();
-                let Some(model) = components.stt.clone() else {
-                    cancel.cancel();
-                    break;
-                };
-                let limits = &components.config.limits;
-                let request = TaskRequest::Transcribe {
-                    utterance,
-                    model,
-                    max_utterance: Duration::from_millis(limits.max_utterance_ms),
-                    max_text_bytes: limits.max_context_bytes,
-                    timeout: Duration::from_millis(limits.inference_timeout_ms),
-                };
-                let id = match orchestrator
-                    .submit_routed_task(request, None, "recognition", None)
-                    .await
-                {
-                    Ok(id) => id,
-                    Err(_) => {
-                        cancel.cancel();
-                        break;
-                    }
-                };
-                let result = tokio::select! { biased; _ = cancel.cancelled() => { let _ = orchestrator.cancel_task(id); break; }, result = orchestrator.wait_routed_task(id,None) => result };
-                match result {
-                    Ok(TaskResult::Transcript(text)) => {
-                        let text = crate::voice::domain::normalize_transcript(&text);
-                        if text.is_empty() {
-                            continue;
-                        }
-                        if orchestrator
-                            .input_from(
-                                text,
-                                furica_executor::sessions::MessageSource::UserVoice {
-                                    stt: components
-                                        .stt
-                                        .as_ref()
-                                        .and_then(|model| model.source())
-                                        .map(str::to_owned),
-                                },
-                            )
-                            .await
-                            .is_err()
-                        {
-                            orchestrator
-                                .emit(json!({"kind":"error","code":"voice_routing_failed"}));
-                        }
-                    }
-                    Ok(_) => (),
-                    Err(_) => {
-                        orchestrator.emit(json!({"kind":"error","code":"recognition_failed"}));
-                    }
-                }
-            }
-        });
-        Ok(response)
-    }
-    pub(super) async fn speak_task(
-        self: &Arc<Self>,
-        answer: Arc<super::output::AnswerOutput>,
-        text: String,
-    ) -> Result<Uuid> {
-        let state = self.state.lock().await;
-        self.usable(&state)?;
-        let components = self.components.current();
-        let model = components
-            .tts
-            .clone()
-            .ok_or_else(|| Error::retryable("voice_unavailable", "TTS is unavailable"))?;
-        let limits = &components.config.limits;
-        self.submit_routed_task_locked(
-            TaskRequest::Synthesize {
-                text,
-                model,
-                sample_rate: 16000,
-                max_audio: Duration::from_millis(limits.max_generated_audio_ms),
-                max_text_bytes: limits.max_context_bytes,
-                timeout: Duration::from_millis(limits.inference_timeout_ms),
-            },
-            Some(answer.owner),
-            "speech",
-            None,
-            Some(answer),
-            Arc::new(std::sync::OnceLock::new()),
-        )
-        .await
-    }
+        }
+    });
 }

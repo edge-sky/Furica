@@ -33,11 +33,12 @@
 | 用户交互、持续语音、暂停收音、回复模型快捷选择 | [Shell UI](furica-shell/ui/app.mmd) |
 | 配置表单、草稿、字段错误与路径选择 | [Shell 设置](furica-shell/ui/application/configuration.mmd) |
 | 设备采集、真实播放与代次过滤 | [Shell 语音包装](furica-shell/application/voice.mmd) |
-| 单活主任务、Session 归属、temp 澄清与总结、描述维护 | [Router](furica-orchestrator/facade/application/routing/router.mmd) |
+| 指定通道与对象所有权移交 | [Router](furica-orchestrator/router.mmd) |
+| 消息标签、单活 main、等待队列与插队 | [会话处理](furica-orchestrator/facade/application/routing/conversation.mmd) |
 | 上下文、固定任务模型、回调、保存确认与控制 | [任务协调](furica-orchestrator/facade/application/routing/tasks.mmd) |
 | 子任务创建与完成事件 | [子任务事件](furica-orchestrator/facade/application/routing/events.mmd) |
 | 清队列后通知、未完整播放文本与进度 | [输出打断](furica-orchestrator/facade/application/routing/output.mmd) |
-| STT、转写清理与独立 TTS | [语音编排](furica-orchestrator/facade/application/routing/voice.mmd) |
+| 语音分段与转写通道装配 | [语音编排](furica-orchestrator/facade/application/routing/voice.mmd) |
 | 供应商与模型选择、独立 STT/TTS、VAD 参数 | [配置规则](furica-orchestrator/configuration/flow.mmd) |
 | 保存、热更新与显式重载 | [配置用例](furica-orchestrator/facade/application/configuration.mmd) |
 | v4、v5 到 v6 的配置迁移与结构化读写 | [配置存储](furica-orchestrator/infrastructure/sqlite/configuration.mmd) |

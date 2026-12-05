@@ -79,6 +79,7 @@ impl Orchestrator {
             config.limits.context_max_bytes,
         ));
         let receiver_serial = Arc::new(Mutex::new(()));
+        store.initialize_routing()?;
         let ids = tokio::task::spawn_blocking({
             let store = store.clone();
             move || store.session_ids()
@@ -89,7 +90,7 @@ impl Orchestrator {
         for id in ids {
             let data = tokio::task::spawn_blocking({
                 let store = store.clone();
-                move || store.context(id)
+                move || store.runtime_context(id)
             })
             .await
             .map_err(|_| Error::storage())??;
@@ -108,15 +109,7 @@ impl Orchestrator {
             .map_err(|_| Error::storage())??;
         }
         let (events, _) = broadcast::channel(config.limits.channel_capacity);
-        store.initialize_routing()?;
-        let recent = tokio::task::spawn_blocking({
-            let store = store.clone();
-            move || store.recent_visible(20)
-        })
-        .await
-        .map_err(|_| Error::storage())??;
         let routing = routing::Routing::new(config.limits.channel_capacity)?;
-        routing.recent.lock().await.extend(recent);
         let orchestrator = Arc::new(Self {
             routing,
             components: ComponentManager::new(components),
@@ -166,6 +159,7 @@ impl Orchestrator {
                 }
             }
         });
+        orchestrator.resume_waiting().await;
         Ok(orchestrator)
     }
 

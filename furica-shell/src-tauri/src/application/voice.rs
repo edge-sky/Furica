@@ -39,61 +39,21 @@ impl ShellState {
             .as_str()
             .ok_or("缺少语音令牌")?
             .to_owned();
-        let (mut chunks, mut playback, closed) =
-            match self.orchestrator.take_audio(id, &token).await {
-                Ok(value) => value,
-                Err(error) => {
-                    let _ = self.orchestrator.close_voice(id, &token).await;
-                    return Err(orchestrator_error(error));
-                }
-            };
+        let (chunks, playback, closed) = match self.orchestrator.take_audio(id, &token).await {
+            Ok(value) => value,
+            Err(error) => {
+                let _ = self.orchestrator.close_voice(id, &token).await;
+                return Err(orchestrator_error(error));
+            }
+        };
         let orchestrator = self.orchestrator.clone();
         let stop = CancellationToken::new();
         let cancel = stop.clone();
         let task = tokio::spawn(async move {
             let input = capture(&orchestrator, &audio, id, &token);
-            let output = async {
-                let mut generation = playback.borrow_and_update().generation;
-                audio.generation(generation);
-                let mut buffered_ms = 0_u32;
-                let mut played = std::collections::HashMap::<String, u32>::new();
-                let mut tick = tokio::time::interval(Duration::from_millis(20));
-                loop {
-                    tokio::select! {
-                        biased;
-                        changed = playback.changed() => {
-                            changed.map_err(|_| "播放状态已关闭")?;
-                            generation = playback.borrow_and_update().generation;
-                            audio.generation(generation);
-                            buffered_ms = 0;
-                            played.clear();
-                        }
-                        _ = tick.tick() => {
-                            while let Some((report_generation, position)) = audio.report()? {
-                                if report_generation == generation {
-                                    let previous = played.entry(position.item_id.clone()).or_default();
-                                    buffered_ms = buffered_ms.saturating_sub(position.played_ms.saturating_sub(*previous));
-                                    *previous = (*previous).max(position.played_ms);
-                                }
-                                orchestrator.playback(id, &token, report_generation, position).await.map_err(orchestrator_error)?;
-                            }
-                        }
-                        // Leave excess audio in Orchestrator's bounded queue instead of
-                        // exhausting the native device's three-second playback buffer.
-                        chunk = chunks.recv(), if buffered_ms < 1000 => {
-                            let chunk = chunk.ok_or("音频交付已关闭")?;
-                            let current = playback.borrow_and_update().generation;
-                            audio.generation(current);
-                            if chunk.generation == current {
-                                audio.play(&chunk)?;
-                                buffered_ms += (chunk.samples.len() as u64 * 1000 / u64::from(chunk.sample_rate)) as u32;
-                            }
-                        }
-                    }
-                }
-                #[allow(unreachable_code)]
-                Ok::<(), String>(())
-            };
+            let audio_channel =
+                |chunks| play_audio(chunks, playback, &audio, &orchestrator, id, &token);
+            let output = furica_orchestrator::router::deliver(audio_channel, chunks);
             let heartbeat = async {
                 let mut tick = tokio::time::interval(Duration::from_secs(5));
                 loop {
@@ -134,6 +94,54 @@ impl ShellState {
         });
         *self.voice.lock().await = Some((stop, task));
         Ok(())
+    }
+}
+
+async fn play_audio(
+    mut chunks: furica_orchestrator::infrastructure::audio::AudioReceiver,
+    mut playback: tokio::sync::watch::Receiver<furica_executor::playback::PlaybackState>,
+    audio: &MacAudio,
+    orchestrator: &Orchestrator,
+    id: Uuid,
+    token: &str,
+) -> Result<(), String> {
+    let mut generation = playback.borrow_and_update().generation;
+    audio.generation(generation);
+    let mut buffered_ms = 0_u32;
+    let mut played = std::collections::HashMap::<String, u32>::new();
+    let mut tick = tokio::time::interval(Duration::from_millis(20));
+    loop {
+        tokio::select! {
+            biased;
+            changed = playback.changed() => {
+                changed.map_err(|_| "播放状态已关闭")?;
+                generation = playback.borrow_and_update().generation;
+                audio.generation(generation);
+                buffered_ms = 0;
+                played.clear();
+            }
+            _ = tick.tick() => {
+                while let Some((report_generation, position)) = audio.report()? {
+                    if report_generation == generation {
+                        let previous = played.entry(position.item_id.clone()).or_default();
+                        buffered_ms = buffered_ms.saturating_sub(position.played_ms.saturating_sub(*previous));
+                        *previous = (*previous).max(position.played_ms);
+                    }
+                    orchestrator.playback(id, token, report_generation, position).await.map_err(orchestrator_error)?;
+                }
+            }
+            // Leave excess audio in Orchestrator's bounded queue instead of
+            // exhausting the native device's three-second playback buffer.
+            chunk = chunks.recv(), if buffered_ms < 1000 => {
+                let chunk = chunk.ok_or("音频交付已关闭")?;
+                let current = playback.borrow_and_update().generation;
+                audio.generation(current);
+                if chunk.generation == current {
+                    audio.play(&chunk)?;
+                    buffered_ms += (chunk.samples.len() as u64 * 1000 / u64::from(chunk.sample_rate)) as u32;
+                }
+            }
+        }
     }
 }
 

@@ -2,16 +2,17 @@
 %% 上层：flow.mmd
 %% 依据：furica-executor/src/tasks/application/mod.rs; furica-executor/src/tasks/ports.rs
 flowchart TD
-    input["接收完整请求、已组装上下文、固定能力实例与回调"] --> scheduler["统一调度器<br/>多个完整请求任务可并发"]
+    input["接收任务请求、固定能力实例与上下文回调"] --> scheduler["统一调度器<br/>多个完整请求任务可并发"]
     scheduler --> kind{"既有任务类型"}
-    kind -->|"Generate"| model["调用固定文本模型"]
+    kind -->|"Generate"| load["执行时回调加载本次输入及上下文"]
+    load --> model["调用固定文本模型"]
     model <-->|"请求、模型事件与结果"| text["外部：文本模型能力"]:::external
     model --> record["回调交付完整模型记录<br/>等待对应序号的保存确认"]
     record --> calls{"需要工具调用"}
     calls -->|"是"| invoke["调用注入工具，回填本任务结果<br/>完整工具记录同样等待保存确认"]
     invoke <-->|"工具调用与结果"| tools["外部：注入的工具能力"]:::external
     invoke --> steering
-    calls -->|"否"| steering["当前模型调用及完整工具交换结束后<br/>应用 Steering，并等待补充记录保存"]
+    calls -->|"否"| steering["当前模型调用及完整工具交换结束后<br/>消费 Steering ID 并回调读取最新记忆"]
     steering --> applied["有补充时发出 SteeringApplied<br/>按回调取得下一轮所需上下文"]
     applied --> complete{"完整请求结束"}
     complete -->|"否"| model

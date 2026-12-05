@@ -4,7 +4,8 @@ use super::*;
 impl SessionStore {
     pub fn initialize_routing(&self) -> Result<()> {
         let db = super::super::connection(&self.path, false)?;
-        db.execute_batch("CREATE TABLE IF NOT EXISTS session_routing(session_id TEXT PRIMARY KEY, description TEXT NOT NULL DEFAULT '', temporary INTEGER NOT NULL DEFAULT 0);
+        db.execute_batch("CREATE TABLE IF NOT EXISTS main_inputs(message_id TEXT PRIMARY KEY, state TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS main_inputs_state ON main_inputs(state);
             CREATE TABLE IF NOT EXISTS task_runs(task_id TEXT PRIMARY KEY, session_id TEXT, purpose TEXT NOT NULL, state TEXT NOT NULL, result TEXT, error TEXT);
             UPDATE task_runs SET state='Cancelled', error='orchestrator restarted' WHERE state='Running';
             CREATE TABLE IF NOT EXISTS task_records(task_id TEXT NOT NULL, sequence INTEGER NOT NULL, document TEXT NOT NULL, PRIMARY KEY(task_id,sequence));").map_err(|_| Error::storage())
@@ -84,74 +85,6 @@ impl SessionStore {
             .map_err(|_| Error::storage())?;
         let data:Vec<_> = rows.map(|r|r.map(|(id,owner,purpose,state)|json!({"task_id":id,"session_id":owner,"purpose":purpose,"state":state}))).collect::<std::result::Result<_,_>>().map_err(|_| Error::storage())?;
         Ok(json!(data))
-    }
-    pub fn recent_visible(
-        &self,
-        limit: usize,
-    ) -> Result<Vec<furica_executor::text_model::ModelMessage>> {
-        let db = super::super::connection(&self.path, false)?;
-        let mut statement = db
-            .prepare("SELECT document FROM messages ORDER BY rowid DESC LIMIT ?1")
-            .map_err(|_| Error::storage())?;
-        let records = statement
-            .query_map([limit * 4], |row| row.get::<_, String>(0))
-            .map_err(|_| Error::storage())?;
-        let mut messages = Vec::new();
-        for record in records {
-            let message: furica_executor::sessions::Message =
-                serde_json::from_str(&record.map_err(|_| Error::storage())?)
-                    .map_err(|_| Error::storage())?;
-            if message.acp_session_id.is_some()
-                || message.state != furica_executor::sessions::MessageState::Complete
-            {
-                continue;
-            }
-            if let furica_executor::sessions::MessageContent::Model(model) = message.content {
-                let visible = match &model {
-                    furica_executor::text_model::ModelMessage::User(_) => true,
-                    furica_executor::text_model::ModelMessage::Assistant(a) => {
-                        a.tool_calls().next().is_none()
-                    }
-                    _ => false,
-                };
-                if visible {
-                    messages.push(model);
-                }
-            }
-            if messages.len() == limit {
-                break;
-            }
-        }
-        messages.reverse();
-        Ok(messages)
-    }
-    pub fn routing_sessions(&self) -> Result<Vec<(Session, String, bool)>> {
-        let db = super::super::connection(&self.path, false)?;
-        let mut query = db.prepare("SELECT s.document, coalesce(r.description,''), coalesce(r.temporary,0) FROM sessions s LEFT JOIN session_routing r ON s.id=r.session_id ORDER BY s.rowid").map_err(|_| Error::storage())?;
-        query
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, bool>(2)?,
-                ))
-            })
-            .map_err(|_| Error::storage())?
-            .map(|row| {
-                let (document, description, temporary) = row.map_err(|_| Error::storage())?;
-                Ok((
-                    serde_json::from_str(&document).map_err(|_| Error::storage())?,
-                    description,
-                    temporary,
-                ))
-            })
-            .collect()
-    }
-    pub fn describe(&self, id: Uuid, description: &str, temporary: bool) -> Result<()> {
-        let db = super::super::connection(&self.path, false)?;
-        read_session(&db, id)?;
-        db.execute("INSERT INTO session_routing(session_id,description,temporary) VALUES(?1,?2,?3) ON CONFLICT(session_id) DO UPDATE SET description=excluded.description,temporary=excluded.temporary", params![id.to_string(), description, temporary]).map_err(|_| Error::storage())?;
-        Ok(())
     }
     pub fn receive_task(
         &self,

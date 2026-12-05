@@ -42,7 +42,7 @@ async function page(invoke, selectPath = () => null) {
         const { operation, args } = payload;
         calls.push({ operation, args });
         if (operation === "health") return { ready: true, text_available: true, storage: "healthy", ...await invoke(operation, args) };
-        if (operation === "sessions") return await invoke(operation, args) ?? { items: [], total: 0 };
+        if (operation === "messages") return await invoke(operation, args) ?? { items: [], total: 0 };
         return invoke(operation, args);
       } },
       event: { listen: async (name, fn) => listeners.set(name, fn) },
@@ -126,6 +126,14 @@ test("concurrent task previews stay separate and code-only errors stay readable"
   assert.match(ui.get("transcript").children[1].textContent, /two/);
   ui.emit({ kind: "error", code: "reply_failed" });
   assert.equal(ui.get("error").textContent, "reply_failed");
+});
+
+test("a truncated text snapshot replaces streamed deltas", async () => {
+  const ui = await page(() => null);
+  const reply = { kind: "transcript", task_id: "partial", generation: 1, user: false, final_chunk: false };
+  ui.emit({ ...reply, text: "first " });
+  ui.emit({ ...reply, text: "first part", snapshot: true });
+  assert.equal(ui.get("transcript").children[0].textContent, "Furica · partial：first part");
 });
 
 test("interruption freezes old text and accepts a new generation on the same primary task", async () => {
@@ -240,7 +248,7 @@ test("provider/model forms keep activation explicit and save default and purpose
   card = ui.get("model-providers").children[0];
   const rows = card.children.filter((e) => e.className === "model-row");
   edit(labelControl(rows[1], "模型 ID"), "fast");
-  choose(labelControl(ui.get("model-selections"), "路由判断"), JSON.stringify([providerId, "fast"]));
+  choose(labelControl(ui.get("model-selections"), "消息标签判别"), JSON.stringify([providerId, "fast"]));
   await ui.get("config-save").onclick();
   assert.deepEqual(saved.models.default, { provider: providerId, model: "general" });
   assert.deepEqual(saved.models.overrides.route, { provider: providerId, model: "fast" });
@@ -295,7 +303,7 @@ test("speech forms independently configure local STT and cloud TTS with built-in
 test("system path selection saves absolute paths, preserves drafts on cancel/error, and keeps ACP parameters", async () => {
   let saved = {
     workspace: "/old workspace", speech: null,
-    acp: { command: "/old/agent", agent_id: "my-agent", args: ["--stdio"], auth_method: null },
+    acp: null,
     limits: { max_runs: 3 },
   };
   let selected = "/Users/测试/工作 空间";
@@ -305,11 +313,14 @@ test("system path selection saves absolute paths, preserves drafts on cancel/err
     return null;
   }, () => { if (selected instanceof Error) throw selected; return selected; });
   await ui.get("settings").onclick();
-  const paths = ui.get("runtime-paths");
+  await ui.get("acp-connect").onclick();
+  const paths = { children: [ui.get("runtime-paths"), ui.get("acp-manual")] };
+  edit(labelControl(paths, "Agent ID"), "my-agent");
+  edit(labelControl(paths, "启动参数（JSON 字符串数组）"), '["--stdio"]');
   assert.equal(labelControl(paths, "工作区文件夹").readOnly, true);
   assert.equal(labelControl(paths, "ACP 可执行文件").readOnly, true);
   assert.ok(!("workspace" in JSON.parse(ui.get("config").value)));
-  assert.ok(!("command" in JSON.parse(ui.get("config").value).acp));
+  assert.ok(!("acp" in JSON.parse(ui.get("config").value)));
   await namedButton(paths, "选择文件夹…").onclick();
   assert.equal(labelControl(paths, "工作区文件夹").value, selected);
   assert.equal(saved.workspace, "/old workspace", "selection must not apply the configuration");
@@ -321,17 +332,20 @@ test("system path selection saves absolute paths, preserves drafts on cancel/err
   assert.equal(labelControl(paths, "工作区文件夹").value, "/Users/测试/工作 空间");
   selected = new Error("无法打开系统选择器");
   await namedButton(paths, "选择文件…").onclick();
-  assert.equal(labelControl(paths, "ACP 可执行文件").value, "/old/agent");
+  assert.equal(labelControl(paths, "ACP 可执行文件").value, "");
   assert.match(ui.get("error").textContent, /无法打开系统选择器/);
   selected = "/Applications/Agent Tools/agent";
   await namedButton(paths, "选择文件…").onclick();
   assert.equal(ui.calls.filter((c) => c.command === "select_local_path").at(-1).args.directory, false);
   await ui.get("config-save").onclick();
   assert.equal(saved.workspace, "/Users/测试/工作 空间");
-  assert.deepEqual(saved.acp, { command: selected, agent_id: "my-agent", args: ["--stdio"], auth_method: null });
+  assert.equal(saved.acp.command, selected);
+  assert.equal(saved.acp.agent_id, "my-agent");
+  assert.deepEqual(saved.acp.args, ["--stdio"]);
   assert.deepEqual(saved.limits, { max_runs: 3 });
   assert.equal(labelControl(paths, "工作区文件夹").value, saved.workspace);
-  assert.equal(labelControl(paths, "ACP 可执行文件").value, saved.acp.command);
+  assert.equal(ui.get("acp-manual").hidden, true);
+  assert.equal(ui.get("acp-manual").children.length, 0);
   const draft = JSON.parse(ui.get("config").value);
   draft.workspace = "/typed/path";
   edit(ui.get("config"), JSON.stringify(draft));
@@ -517,4 +531,65 @@ test("advanced JSON problems are shown in their editor without a global banner",
   assert.equal(ui.get("config-details").open, true);
   assert.equal(ui.get("error").hidden, true);
   assert.equal(ui.calls.filter((c) => c.operation === "configuration_save").length, 0);
+});
+
+test("known agents use status cards and the manual connection collapses after saving", async () => {
+  const presets = [
+    { name: "Claude", agent_id: "claude", binary: "claude-agent-acp", command: null, args: [], installed: false },
+    { name: "Codex", agent_id: "codex", binary: "codex-acp", command: null, args: [], installed: true },
+    { name: "Gemini CLI", agent_id: "gemini", binary: "gemini", command: "/bin/gemini", args: ["--acp"], installed: true },
+    { name: "OpenCode", agent_id: "opencode", binary: "opencode", command: "/tools/opencode", args: ["acp"], installed: true },
+  ];
+  let saved = { workspace: "/workspace", acp: { agent_id: "existing", command: "/existing", args: ["--stdio"] } };
+  const ui = await page((op, args) => {
+    if (op === "configuration") return saved;
+    if (op === "acp_detect") return presets;
+    if (op === "configuration_save") saved = JSON.parse(JSON.stringify(args.configuration));
+    return null;
+  }, () => "/my/agent");
+  await ui.get("settings").onclick();
+  const list = ui.get("acp-agents"), card = (name) => list.children.find((c) => c.getAttribute("aria-label") === name);
+  const has = (root, text) => Boolean(findElement(root, (e) => e.textContent === text));
+  const check = (name, label, checked) => {
+    const input = labelControl(card(name), label);
+    input.checked = checked; input.onchange();
+  };
+  assert.equal(list.children.length, 5);
+  assert.ok(has(card("Claude"), "未检测"));
+  assert.ok(has(card("Codex"), "不可用"));
+  assert.ok(!has(card("Claude"), "删除"));
+  assert.ok(!has(card("OpenCode"), "ACP 可执行文件"));
+  assert.ok(has(card("existing"), "删除"));
+  assert.equal(labelControl(card("OpenCode"), "启用").getAttribute("role"), "switch");
+  check("OpenCode", "启用", true);
+  namedButton(card("OpenCode"), "默认").onclick();
+  check("OpenCode", "启用", false);
+  assert.equal(namedButton(card("OpenCode"), "默认").hidden, true);
+  assert.equal(namedButton(card("existing"), "默认").getAttribute("aria-pressed"), "true");
+  check("OpenCode", "启用", true);
+  namedButton(card("OpenCode"), "默认").onclick();
+  assert.equal(saved.acp.agent_id, "existing");
+  await ui.get("config-save").onclick();
+  assert.equal(saved.acp.agent_id, "opencode");
+  assert.deepEqual(saved.acp.args, ["acp"]);
+  assert.equal(namedButton(card("OpenCode"), "默认").getAttribute("aria-pressed"), "true");
+  assert.equal(namedButton(card("existing"), "默认").getAttribute("aria-pressed"), "false");
+  assert.ok(!has(card("OpenCode"), "删除"));
+  ui.get("acp-connect").onclick();
+  const form = ui.get("acp-manual");
+  edit(labelControl(form, "Agent ID"), "custom");
+  await namedButton(form, "选择文件…").onclick();
+  edit(labelControl(form, "启动参数（JSON 字符串数组）"), "invalid");
+  await ui.get("config-save").onclick();
+  assert.equal(form.hidden, false);
+  assert.equal(saved.acp_fallbacks.length, 1);
+  edit(labelControl(form, "启动参数（JSON 字符串数组）"), '["two words"]');
+  await ui.get("config-save").onclick();
+  assert.equal(form.hidden, true);
+  assert.deepEqual(saved.acp_fallbacks.at(-1).args, ["two words"]);
+  assert.ok(!has(card("custom"), "ACP 可执行文件"));
+  namedButton(card("custom"), "删除").onclick();
+  await ui.get("config-save").onclick();
+  assert.equal(saved.acp_fallbacks.length, 1);
+  assert.equal(card("custom"), undefined);
 });

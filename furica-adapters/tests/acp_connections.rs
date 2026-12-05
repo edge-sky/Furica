@@ -19,6 +19,7 @@ struct Running {
     events: mpsc::Receiver<ExecutionEvent>,
     task: JoinHandle<furica_executor::Result<()>>,
     remote: String,
+    agent: String,
 }
 fn executor(dir: &Path, mode: &str) -> Arc<AcpExecutor> {
     let mut config = AcpConfig::new("python3");
@@ -59,8 +60,8 @@ async fn event(run: &mut Running) -> ExecutionEvent {
         .unwrap()
         .expect("execution event")
 }
-async fn open(executor: Arc<AcpExecutor>, path: PathBuf) -> Running {
-    let session = AcpSession {
+fn session(path: PathBuf) -> AcpSession {
+    AcpSession {
         id: Uuid::new_v4(),
         session_id: Uuid::new_v4(),
         remote_session_id: None,
@@ -71,7 +72,10 @@ async fn open(executor: Arc<AcpExecutor>, path: PathBuf) -> Running {
         created_at_ms: 0,
         last_activity_ms: 0,
         error: None,
-    };
+    }
+}
+async fn open(executor: Arc<AcpExecutor>, path: PathBuf) -> Running {
+    let session = session(path);
     let (inputs, receiver) = mpsc::unbounded_channel();
     let (events, output) = mpsc::channel(64);
     let task = tokio::spawn(async move {
@@ -84,9 +88,22 @@ async fn open(executor: Arc<AcpExecutor>, path: PathBuf) -> Running {
         events: output,
         task,
         remote: String::new(),
+        agent: String::new(),
     };
-    match event(&mut run).await {
-        ExecutionEvent::Opened { remote_session_id } => run.remote = remote_session_id,
+    let first = tokio::time::timeout(Duration::from_secs(5), run.events.recv())
+        .await
+        .unwrap();
+    let Some(first) = first else {
+        panic!("exited before opening: {:?}", run.task.await);
+    };
+    match first {
+        ExecutionEvent::Opened {
+            remote_session_id,
+            agent_id,
+        } => {
+            run.remote = remote_session_id;
+            run.agent = agent_id;
+        }
         e => panic!("{e:?}"),
     }
     run
@@ -377,4 +394,152 @@ async fn manager_shutdown_releases_only_owned_sessions_then_executor_shutdown_re
     b.shutdown(Duration::from_secs(3)).await.unwrap();
     executor.shutdown().await.unwrap();
     assert!(!process_alive(&wire(dir.path())[0]["pid"]));
+}
+
+fn profile(root: &Path, id: &str, mode: &str) -> AcpConfig {
+    let mut config = AcpConfig::new("/usr/bin/python3");
+    config.agent_id = id.into();
+    config.args = vec![
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/shared_agent.py")
+            .display()
+            .to_string(),
+        root.join(format!("{id}.jsonl")).display().to_string(),
+        mode.into(),
+    ];
+    config.handshake_timeout = Duration::from_secs(3);
+    config
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unavailable_default_uses_configured_backup_and_both_working_directories_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("workspace with spaces");
+    std::fs::create_dir(&workspace).unwrap();
+    let mut missing = profile(dir.path(), "default", "shared");
+    missing.command = dir.path().join("missing");
+    let backup = profile(dir.path(), "backup", "shared");
+    let executor =
+        Arc::new(AcpExecutor::in_workspace(missing, vec![backup], workspace.clone()).unwrap());
+    let mut run = open(executor.clone(), workspace.clone()).await;
+    assert_eq!(run.agent, "backup");
+    let id = prompt(&run, "once");
+    assert_eq!(
+        finish(&mut run, id).await,
+        format!("{}:once", workspace.display())
+    );
+    close(run).await;
+    let transcript = std::fs::read_to_string(dir.path().join("backup.jsonl")).unwrap();
+    let start: Value = serde_json::from_str(transcript.lines().next().unwrap()).unwrap();
+    assert_eq!(
+        Path::new(start["cwd"].as_str().unwrap())
+            .canonicalize()
+            .unwrap(),
+        workspace.canonicalize().unwrap()
+    );
+    assert_eq!(transcript.matches("session/prompt").count(), 1);
+    let (_tx, rx) = mpsc::unbounded_channel();
+    let (events, _) = mpsc::channel(1);
+    assert!(
+        executor
+            .run_session(
+                session(dir.path().into()),
+                rx,
+                events,
+                CancellationToken::new()
+            )
+            .await
+            .is_err()
+    );
+    executor.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reachable_agent_errors_do_not_try_the_backup() {
+    for mode in ["reject-init", "reject-new"] {
+        let dir = tempfile::tempdir().unwrap();
+        let executor = AcpExecutor::in_workspace(
+            profile(dir.path(), "primary", mode),
+            vec![profile(dir.path(), "backup", "shared")],
+            dir.path().into(),
+        )
+        .unwrap();
+        let (_input, rx) = mpsc::unbounded_channel();
+        let (events, _rx) = mpsc::channel(8);
+        let error = executor
+            .run_session(
+                session(dir.path().into()),
+                rx,
+                events,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, furica_executor::Error::Protocol(_)),
+            "{error:?}"
+        );
+        assert!(!dir.path().join("backup.jsonl").exists());
+        let _ = executor.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lost_transport_switches_next_session_without_replaying() {
+    let dir = tempfile::tempdir().unwrap();
+    let executor = Arc::new(
+        AcpExecutor::in_workspace(
+            profile(dir.path(), "primary", "shared"),
+            vec![profile(dir.path(), "backup", "shared")],
+            dir.path().into(),
+        )
+        .unwrap(),
+    );
+    let run = open(executor.clone(), dir.path().into()).await;
+    assert_eq!(run.agent, "primary");
+    prompt(&run, "crash");
+    let mut run = run;
+    while run.events.recv().await.is_some() {}
+    let outcome = joined(run).await;
+    assert!(
+        outcome.is_err(),
+        "{outcome:?} {}",
+        std::fs::read_to_string(dir.path().join("primary.jsonl")).unwrap()
+    );
+    assert!(!dir.path().join("backup.jsonl").exists());
+    let run = open(executor.clone(), dir.path().into()).await;
+    assert_eq!(run.agent, "backup");
+    close(run).await;
+    assert!(
+        !std::fs::read_to_string(dir.path().join("backup.jsonl"))
+            .unwrap()
+            .contains("session/prompt")
+    );
+    let _ = executor.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn internal_prompt_failure_keeps_the_default_for_the_next_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let executor = Arc::new(
+        AcpExecutor::in_workspace(
+            profile(dir.path(), "primary", "reject-prompt"),
+            vec![profile(dir.path(), "backup", "shared")],
+            dir.path().into(),
+        )
+        .unwrap(),
+    );
+    let mut run = open(executor.clone(), dir.path().into()).await;
+    prompt(&run, "work");
+    while run.events.recv().await.is_some() {}
+    let error = joined(run).await.unwrap_err();
+    assert!(
+        matches!(error, furica_executor::Error::Protocol(_)),
+        "{error}"
+    );
+    let run = open(executor.clone(), dir.path().into()).await;
+    assert_eq!(run.agent, "primary");
+    close(run).await;
+    assert!(!dir.path().join("backup.jsonl").exists());
+    executor.shutdown().await.unwrap();
 }

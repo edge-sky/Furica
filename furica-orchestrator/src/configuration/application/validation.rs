@@ -26,42 +26,63 @@ pub(super) fn validate(config: &OrchestratorConfig) -> Result<()> {
         "limits.context_max_bytes",
         "上下文存储上限须为 1 字节至 1 GiB。",
     )?;
-    if let Some(acp) = &config.acp {
+    ensure(
+        config.acp.is_some() || config.acp_fallbacks.is_empty(),
+        "acp",
+        "请选择一个默认 Agent。",
+    )?;
+    let mut agent_ids = std::collections::HashSet::new();
+    for (position, acp) in config.acp.iter().chain(&config.acp_fallbacks).enumerate() {
+        let path = if position == 0 {
+            "acp".to_owned()
+        } else {
+            format!("acp_fallbacks[{}]", position - 1)
+        };
+        ensure(
+            agent_ids.insert(&acp.agent_id),
+            format!("{path}.agent_id"),
+            "Agent ID 不能重复。",
+        )?;
         ensure(
             acp.command.is_absolute(),
-            "acp.command",
+            format!("{path}.command"),
             "请选择 ACP 可执行文件的绝对路径。",
         )?;
         ensure(
             present(&acp.agent_id),
-            "acp.agent_id",
+            format!("{path}.agent_id"),
             "请填写有效的 ACP Agent ID。",
         )?;
         ensure(
             acp.args.len() <= 128,
-            "acp.args",
+            format!("{path}.args"),
             "ACP 启动参数最多配置 128 项。",
         )?;
         for (i, arg) in acp.args.iter().enumerate() {
             ensure(
                 arg.len() <= 8192,
-                format!("acp.args[{i}]"),
+                format!("{path}.args[{i}]"),
                 "单项 ACP 参数不能超过 8192 字节。",
             )?;
         }
         ensure(
             acp.auth_method.as_ref().is_none_or(|s| present(s)),
-            "acp.auth_method",
+            format!("{path}.auth_method"),
             "已启用的 ACP 认证方式不能留空。",
         )?;
         for (field, value) in [
-            ("acp.handshake_timeout_ms", acp.handshake_timeout_ms),
-            ("acp.run_timeout_ms", acp.run_timeout_ms),
-            ("acp.cancel_timeout_ms", acp.cancel_timeout_ms),
-            ("acp.idle_timeout_ms", acp.idle_timeout_ms),
+            (
+                format!("{path}.handshake_timeout_ms"),
+                acp.handshake_timeout_ms,
+            ),
+            (format!("{path}.run_timeout_ms"), acp.run_timeout_ms),
+            (format!("{path}.cancel_timeout_ms"), acp.cancel_timeout_ms),
+            (format!("{path}.idle_timeout_ms"), acp.idle_timeout_ms),
         ] {
             ensure(timeout(value), field, "ACP 超时须为 1–86400000 毫秒。")?;
         }
+    }
+    if config.acp.is_some() {
         runtime::validate_session_limits(&config.session_limits())?;
     }
     config.models.validate()?;

@@ -40,5 +40,5 @@ pub fn message_view(message: &Message) -> Value {
     };
     json!({"id":message.id,"session_id":message.session_id,"acp_session_id":message.acp_session_id,
         "run_id":message.run_id,"sequence":message.sequence,"role":message.role,"source":message.source,
-        "state":message.state,"created_at_ms":message.created_at_ms,"updated_at_ms":message.updated_at_ms,"content":content})
+        "category":message.category,"tags":message.tags,"state":message.state,"created_at_ms":message.created_at_ms,"updated_at_ms":message.updated_at_ms,"content":content})
 }

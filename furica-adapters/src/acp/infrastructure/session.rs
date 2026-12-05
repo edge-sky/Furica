@@ -44,7 +44,7 @@ pub(super) async fn drive(
     route: Arc<Route>,
     config: AcpConfig,
     session: AcpSession,
-    mut inputs: mpsc::UnboundedReceiver<ExecutionInput>,
+    inputs: SessionInputs,
 ) -> std::result::Result<(), agent_client_protocol::Error> {
     let supports_close = runtime.supports_close();
     let events = route.events.clone();
@@ -81,8 +81,11 @@ pub(super) async fn drive(
         routes.lock().map_err(|_| protocol_error("route lock poisoned"))?
             .insert(remote_session_id.to_string(), route.clone());
         let _registration = Registration { routes: routes.clone(), id: remote_session_id.to_string() };
+        let mut inputs = inputs.lock().map_err(|_| protocol_error("input lock poisoned"))?
+            .take().ok_or_else(|| protocol_error("ACP inputs already claimed"))?;
         events
             .send(ExecutionEvent::Opened {
+                agent_id: config.agent_id.clone(),
                 remote_session_id: remote_session_id.to_string(),
             })
             .await

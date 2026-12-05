@@ -14,15 +14,21 @@ use tokio::sync::{Notify, watch};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+enum Steering {
+    Message(ModelMessage),
+    Input(Uuid),
+}
+
 struct Entry {
     snapshot: watch::Sender<TaskSnapshot>,
     cancel: CancellationToken,
-    steering: Mutex<Option<VecDeque<ModelMessage>>>,
+    steering: Mutex<Option<VecDeque<Steering>>>,
     acknowledged: watch::Sender<u64>,
     produced: Mutex<u64>,
     tools: Option<Arc<dyn TaskTools>>,
     played: watch::Sender<u32>,
     delivered: Mutex<(u32, u64)>,
+    control: bool,
     speech: bool,
     output_stopped: CancellationToken,
     created: std::time::Instant,
@@ -33,6 +39,7 @@ struct Entry {
 pub struct TaskScheduler {
     entries: Arc<Mutex<HashMap<Uuid, Arc<Entry>>>>,
     capacity: usize,
+    capacity_changed: watch::Sender<()>,
 }
 impl TaskScheduler {
     /// Bound active tasks and retained snapshots. On admission the oldest terminal snapshot may be evicted.
@@ -43,9 +50,28 @@ impl TaskScheduler {
         Ok(Self {
             entries: Arc::new(Mutex::new(HashMap::new())),
             capacity,
+            capacity_changed: watch::channel(()).0,
         })
     }
     pub fn submit(&self, request: TaskRequest, callback: Arc<dyn TaskCallback>) -> Result<Uuid> {
+        self.admit(request, callback, false)
+    }
+
+    /// A reserved slot lets a routing decision run while ordinary workers are occupied.
+    pub fn submit_control(
+        &self,
+        request: TaskRequest,
+        callback: Arc<dyn TaskCallback>,
+    ) -> Result<Uuid> {
+        self.admit(request, callback, true)
+    }
+
+    fn admit(
+        &self,
+        request: TaskRequest,
+        callback: Arc<dyn TaskCallback>,
+        control: bool,
+    ) -> Result<Uuid> {
         let speech = matches!(&request, TaskRequest::Synthesize { .. });
         let (timeout, tools) = match &request {
             TaskRequest::Generate {
@@ -94,6 +120,7 @@ impl TaskScheduler {
             tools,
             played,
             delivered: Mutex::new((0, 0)),
+            control,
             speech,
             output_stopped: CancellationToken::new(),
             created: std::time::Instant::now(),
@@ -102,9 +129,10 @@ impl TaskScheduler {
         let id = Uuid::new_v4();
         {
             let mut entries = self.entries.lock().map_err(|_| Error::Closed)?;
-            if entries.len() >= self.capacity {
-                let oldest = entries
-                    .iter()
+            let lane = entries.iter().filter(|(_, e)| e.control == control);
+            let capacity = if control { 1 } else { self.capacity };
+            if lane.clone().count() >= capacity {
+                let oldest = lane
                     .filter(|(_, entry)| entry.snapshot.borrow().state.is_terminal())
                     .min_by_key(|(_, entry)| entry.created)
                     .map(|(id, _)| *id);
@@ -117,6 +145,7 @@ impl TaskScheduler {
             }
             entries.insert(id, entry.clone());
         }
+        let capacity_changed = self.capacity_changed.clone();
         tokio::spawn(async move {
             let result = tokio::select! { biased;
                 _ = entry.cancel.cancelled() => Err(Error::Cancelled),
@@ -154,10 +183,18 @@ impl TaskScheduler {
                 result: response,
                 error,
             });
+            if !control {
+                capacity_changed.send_replace(());
+            }
             entry.done.notify_waiters();
         });
         Ok(id)
     }
+    /// Subscribe before admission so a concurrent completion cannot be missed.
+    pub fn capacity_changes(&self) -> watch::Receiver<()> {
+        self.capacity_changed.subscribe()
+    }
+
     fn entry(&self, id: Uuid) -> Result<Arc<Entry>> {
         self.entries
             .lock()
@@ -183,16 +220,23 @@ impl TaskScheduler {
         if instruction.trim().is_empty() || instruction.len() > 64 * 1024 {
             return Err(Error::Config("invalid steering instruction".into()));
         }
-        self.enqueue_steering(id, ModelMessage::User(instruction))
+        self.enqueue_steering(id, Steering::Message(ModelMessage::User(instruction)))
     }
     /// Orchestrator events enter as context, rather than impersonating user input.
     pub fn steer_context(&self, id: Uuid, context: serde_json::Value) -> Result<()> {
         if crate::text_model::json_size(&context) > 64 * 1024 {
             return Err(Error::Config("invalid steering context".into()));
         }
-        self.enqueue_steering(id, ModelMessage::ExecutionContext(context))
+        self.enqueue_steering(
+            id,
+            Steering::Message(ModelMessage::ExecutionContext(context)),
+        )
     }
-    fn enqueue_steering(&self, id: Uuid, instruction: ModelMessage) -> Result<()> {
+    pub fn steer_input(&self, id: Uuid, input: Uuid) -> Result<()> {
+        self.enqueue_steering(id, Steering::Input(input))
+    }
+
+    fn enqueue_steering(&self, id: Uuid, instruction: Steering) -> Result<()> {
         let entry = self.entry(id)?;
         let mut queue = entry.steering.lock().map_err(|_| Error::Closed)?;
         if entry.snapshot.borrow().state.is_terminal() || entry.cancel.is_cancelled() {
@@ -394,10 +438,35 @@ async fn execute(
             max_rounds,
         ),
     };
+    let source = model.continuation_source();
+    let mut history = VecDeque::new();
+    load_input(
+        &mut request,
+        &mut history,
+        callback,
+        None,
+        source,
+        max_messages,
+        max_context_bytes,
+    )
+    .await?;
     for _ in 0..max_rounds {
+        // Tool exchanges and accepted inputs take precedence over recalled history.
+        let used = text_model::validate_request(&request, source, max_messages, max_context_bytes)?;
+        let mut history_bytes: usize = history.iter().map(text_model::message_size).sum();
+        while history.len() + request.messages.len() >= max_messages
+            || history_bytes > max_context_bytes - used
+        {
+            let oldest = history
+                .pop_front()
+                .ok_or(Error::Busy("pipeline conversation context"))?;
+            history_bytes -= text_model::message_size(&oldest);
+        }
+        let mut turn = request.clone();
+        turn.messages.splice(..0, history.iter().cloned());
         let response = text_model::generate_with_events(
             model.as_ref(),
-            request.clone(),
+            turn,
             max_messages,
             max_context_bytes,
             entry.cancel.clone(),
@@ -408,17 +477,20 @@ async fn execute(
         record(id, assistant.clone(), callback, entry).await?;
         request.messages.push(assistant);
         if response.finish_reason == FinishReason::ToolCalls {
+            let mut tool_context: Vec<_> =
+                history.iter().chain(&request.messages).cloned().collect();
             for call in response.message.tool_calls().cloned() {
                 let value = tools
                     .as_ref()
                     .ok_or_else(|| Error::State("task has no tool executor".into()))?
-                    .invoke(call.clone(), entry.cancel.clone())
+                    .invoke_with_context(call.clone(), entry.cancel.clone(), &tool_context)
                     .await?;
                 let result = ModelMessage::ToolResult {
                     call_id: call.call_id,
                     result: value,
                 };
                 record(id, result.clone(), callback, entry).await?;
+                tool_context.push(result.clone());
                 request.messages.push(result);
             }
         }
@@ -432,9 +504,25 @@ async fn execute(
             instructions
         };
         let has_steering = !instructions.is_empty();
-        for message in instructions {
-            record(id, message.clone(), callback, entry).await?;
-            request.messages.push(message);
+        for instruction in instructions {
+            match instruction {
+                Steering::Message(message) => {
+                    record(id, message.clone(), callback, entry).await?;
+                    request.messages.push(message);
+                }
+                Steering::Input(input) => {
+                    load_input(
+                        &mut request,
+                        &mut history,
+                        callback,
+                        Some(input),
+                        model.continuation_source(),
+                        max_messages,
+                        max_context_bytes,
+                    )
+                    .await?
+                }
+            }
         }
         if has_steering {
             callback.event(id, TaskEvent::SteeringApplied).await?;
@@ -449,4 +537,26 @@ async fn execute(
         }
     }
     Err(Error::Busy("task model rounds"))
+}
+
+/// The callback returns optional historical messages followed by the required target.
+async fn load_input(
+    request: &mut text_model::ModelRequest,
+    history: &mut VecDeque<ModelMessage>,
+    callback: &dyn TaskCallback,
+    input: Option<Uuid>,
+    source: &str,
+    max_messages: usize,
+    max_bytes: usize,
+) -> Result<()> {
+    let used = text_model::validate_request(request, source, max_messages, max_bytes)?;
+    let available = max_messages.saturating_sub(request.messages.len() + 1);
+    let mut loaded = callback
+        .load_context(input, available, max_bytes - used)
+        .await?;
+    if let Some(target) = loaded.pop() {
+        history.extend(loaded);
+        request.messages.push(target);
+    }
+    Ok(())
 }

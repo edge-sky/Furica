@@ -1,7 +1,7 @@
 //! Background completion is a Router input. Background tasks never own user output.
 use super::*;
 use furica_executor::{
-    sessions::{MessageSource, MessageState, SessionState},
+    sessions::{MessageCategory, MessageSource},
     tasks::TaskState,
     text_model::ModelMessage,
 };
@@ -65,10 +65,10 @@ impl Orchestrator {
         parent: Uuid,
         owner: Uuid,
         prompt: String,
+        mut context: Vec<ModelMessage>,
     ) -> Result<Uuid> {
         self.accepting()?;
         let manager = self.routed_context(owner).await?;
-        let mut context = complete_context(manager.main_history(owner)?);
         context.push(ModelMessage::User(prompt));
         let instructions = format!(
             "{}\nThis is a background subtask. Return its result to the parent through completion routing. Do not address the user directly.",
@@ -85,8 +85,26 @@ impl Orchestrator {
                 context,
                 Some(instructions),
                 Some(manager),
+                None,
             )
             .await?;
+        let host = self.clone();
+        self.observe_subtask(parent, owner, id, move |event| async move {
+            host.route_subtask_event(event).await
+        })?;
+        Ok(id)
+    }
+
+    fn observe_subtask<F>(
+        self: &Arc<Self>,
+        parent: Uuid,
+        owner: Uuid,
+        id: Uuid,
+        on_complete: impl FnOnce(SubtaskCompleted) -> F + Send + 'static,
+    ) -> Result<()>
+    where
+        F: std::future::Future<Output = Result<()>> + Send,
+    {
         let mut status = self.routing.scheduler.subscribe(id)?;
         let orchestrator = self.clone();
         let cancelled = self.components.current().cancelled.clone();
@@ -112,105 +130,22 @@ impl Orchestrator {
                 result: public["result"].clone(),
                 error: snapshot.error,
             };
-            if orchestrator.route_subtask_event(event).await.is_err() && !cancelled.is_cancelled() {
+            if deliver(on_complete, event).await.is_err() && !cancelled.is_cancelled() {
                 orchestrator
                     .emit(json!({"kind":"error","code":"subtask_routing_failed","task_id":id}));
             }
         });
-        Ok(id)
+        Ok(())
     }
 
     async fn route_subtask_event(self: &Arc<Self>, event: SubtaskCompleted) -> Result<()> {
-        self.accepting()?;
-        let owner = event.session_id;
-        let manager = self.routed_context(owner).await?;
         let event = serde_json::to_value(event).map_err(|_| Error::conflict())?;
-        manager.append_message(
-            owner,
+        self.accept_message(
             MessageSource::System,
+            MessageCategory::Event,
             ModelMessage::ExecutionContext(json!({"subtask_completed":event})),
-            MessageState::Complete,
-        )?;
-        self.receive_messages(&manager).await?;
-        self.emit(json!({"kind":"subtask_completed","event":event}));
-        if manager.session(owner)?.state != SessionState::Active {
-            return Ok(());
-        }
-        let mut context = complete_context(manager.main_history(owner)?);
-        let current = self.primary_task()?;
-        context.push(ModelMessage::ExecutionContext(json!({"event":event,
-            "primary_task":current.as_ref().map(|p| json!({"task_id":p.task_id.get(),"session_id":p.owner}))})));
-        let decision = self.internal("event", context).await?;
-        let decision: Value = serde_json::from_str(decision.trim()).map_err(|_| invalid_event())?;
-        let action = decision
-            .get("action")
-            .and_then(Value::as_str)
-            .ok_or_else(invalid_event)?;
-        if action == "ignore" && decision.as_object().is_some_and(|o| o.len() == 1) {
-            return Ok(());
-        }
-        if !matches!(action, "steer" | "reply") || decision.as_object().is_none_or(|o| o.len() != 2)
-        {
-            return Err(invalid_event());
-        }
-        let instruction = decision
-            .get("instruction")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty() && s.len() <= 65536)
-            .ok_or_else(invalid_event)?;
-        let _admission = self.routing.ingress.lock().await;
-        self.accepting()?;
-        let supplement = json!({"subtask_completed":event,"router_instruction":instruction});
-        if let Some(primary) = self.primary_task()? {
-            let id = *primary.task_id.get().ok_or_else(Error::conflict)?;
-            match self.routing.scheduler.steer_context(id, supplement.clone()) {
-                Ok(()) => {
-                    self.emit(json!({"kind":"event_routed","task_id":event["task_id"],"action":"steer","primary_task_id":id}));
-                    return Ok(());
-                }
-                Err(furica_executor::Error::State(_) | furica_executor::Error::NotFound(_)) => {
-                    let _ = self.wait_routed_task(id, Some(primary.owner)).await;
-                }
-                Err(error) => return Err(error.into()),
-            }
-        }
-        self.interrupt_output().await?;
-        let serial = self
-            .routing
-            .locks
-            .lock()
-            .await
-            .entry(owner)
-            .or_insert_with(|| Arc::new(Mutex::new(())))
-            .clone();
-        let guard = serial.lock_owned().await;
-        if manager.session(owner)?.state != SessionState::Active {
-            return Ok(());
-        }
-        let mut context = complete_context(manager.main_history(owner)?);
-        context.push(ModelMessage::ExecutionContext(supplement));
-        let temporary = self
-            .database(move |store| store.routing_sessions())
-            .await?
-            .iter()
-            .any(|(s, _, temp)| s.id == owner && *temp);
-        let purpose = if temporary { "clarify" } else { "reply" };
-        let instructions = if temporary {
-            Some(self.router_prompt("clarify").await?)
-        } else {
-            self.components.current().instructions.clone()
-        };
-        let id = self
-            .submit_model_task(Some(owner), purpose, context, instructions, Some(manager))
-            .await?;
-        self.observe_primary(id, owner, temporary, guard);
-        Ok(())
+            None,
+        )
+        .await
     }
-}
-
-fn invalid_event() -> Error {
-    Error::retryable(
-        "invalid_event_decision",
-        "router returned an invalid event decision",
-    )
 }

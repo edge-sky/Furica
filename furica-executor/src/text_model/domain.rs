@@ -168,7 +168,7 @@ pub(crate) fn continuation_size(c: &ModelContinuation) -> usize {
     c.source.len().saturating_add(json_size(&c.data))
 }
 
-pub(crate) fn message_size(message: &ModelMessage) -> usize {
+pub fn message_size(message: &ModelMessage) -> usize {
     match message {
         ModelMessage::User(text) => text.len(),
         ModelMessage::Assistant(message) => message

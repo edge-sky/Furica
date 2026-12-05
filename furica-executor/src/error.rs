@@ -6,6 +6,8 @@ pub enum Error {
     Audio(String),
     #[error("protocol error: {0}")]
     Protocol(String),
+    #[error("ACP agent unavailable: {0}")]
+    AgentUnavailable(String),
     #[error("executor channel closed")]
     Closed,
     #[error("operation timed out: {0}")]

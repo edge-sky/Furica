@@ -4,6 +4,7 @@ pub mod configuration;
 pub mod facade;
 pub mod infrastructure;
 pub mod prompts;
+pub mod router;
 mod voice;
 
 pub use facade::application::Orchestrator;

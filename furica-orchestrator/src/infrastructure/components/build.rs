@@ -117,17 +117,24 @@ pub async fn assemble(config: &OrchestratorConfig, instructions: String) -> Resu
         .cloned();
     let mut agents = Vec::new();
     if let Some(c) = &config.acp {
-        let mut execution = acp::AcpConfig::new(c.command.clone());
-        execution.agent_id = c.agent_id.clone();
-        execution.args = c.args.clone();
-        execution.auth_method = c.auth_method.clone();
-        execution.handshake_timeout = Duration::from_millis(c.handshake_timeout_ms);
-        execution.run_timeout = Duration::from_millis(c.run_timeout_ms);
-        execution.cancel_timeout = Duration::from_millis(c.cancel_timeout_ms);
-        execution.idle_timeout = Duration::from_millis(c.idle_timeout_ms);
+        let process = |c: &crate::configuration::application::AcpConfig| {
+            let mut execution = acp::AcpConfig::new(c.command.clone());
+            execution.agent_id = c.agent_id.clone();
+            execution.args = c.args.clone();
+            execution.auth_method = c.auth_method.clone();
+            execution.handshake_timeout = Duration::from_millis(c.handshake_timeout_ms);
+            execution.run_timeout = Duration::from_millis(c.run_timeout_ms);
+            execution.cancel_timeout = Duration::from_millis(c.cancel_timeout_ms);
+            execution.idle_timeout = Duration::from_millis(c.idle_timeout_ms);
+            execution
+        };
         let executor = Arc::new(
-            acp::AcpExecutor::new(execution)
-                .map_err(|error| Error::from(error).with_field("acp"))?,
+            acp::AcpExecutor::in_workspace(
+                process(c),
+                config.acp_fallbacks.iter().map(process).collect(),
+                config.workspace.clone(),
+            )
+            .map_err(|error| Error::from(error).with_field("acp"))?,
         );
         agents.push(furica_executor::sessions::AgentBinding {
             id: c.agent_id.clone(),

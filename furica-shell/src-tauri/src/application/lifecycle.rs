@@ -27,23 +27,31 @@ impl ShellState {
     }
 
     pub fn forward_events(self: &Arc<Self>, app: AppHandle) {
-        let mut events = self.orchestrator.subscribe();
-        let stop = self.events_stop.clone();
-        tauri::async_runtime::spawn(async move {
-            loop {
-                tokio::select! {
-                    biased;
-                    _ = stop.cancelled() => break,
-                    event = events.recv() => {
-                        let value = match event {
-                            Ok(value) => value,
-                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => json!({"kind":"resync"}),
-                            Err(_) => break,
-                        };
-                        let _ = app.emit("orchestrator-event", value);
-                    }
-                }
+        let window = |events| forward_to_window(app, events, self.events_stop.clone());
+        tauri::async_runtime::spawn(furica_orchestrator::router::deliver(
+            window,
+            self.orchestrator.subscribe(),
+        ));
+    }
+}
+
+async fn forward_to_window(
+    app: AppHandle,
+    mut events: tokio::sync::broadcast::Receiver<Value>,
+    stop: CancellationToken,
+) {
+    loop {
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => break,
+            event = events.recv() => {
+                let value = match event {
+                    Ok(value) => value,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => json!({"kind":"resync"}),
+                    Err(_) => break,
+                };
+                let _ = app.emit("orchestrator-event", value);
             }
-        });
+        }
     }
 }

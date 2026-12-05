@@ -1,9 +1,10 @@
+import { acpSettings } from "./acp-settings.js";
 import { call } from "../infrastructure/orchestrator.js";
 import { $ } from "../infrastructure/dom.js";
 import { selectLocalPath } from "../infrastructure/files.js";
 import { providerPresets } from "../domain/configuration/provider-presets.js";
 
-const purposes = { reply: "业务回复", route: "路由判断", clarify: "澄清询问", summary: "临时对话总结", description_judgment: "描述更新判断", description: "描述生成" };
+const purposes = { reply: "业务回复", route: "消息标签判别" };
 const protocols = { openai_compatible: "Chat Completions", openai_responses: "Responses", anthropic: "Anthropic Messages" };
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const node = (tag, text) => { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; return n; };
@@ -50,7 +51,7 @@ export async function refreshReplyModel() {
 
 export function initConfiguration(action, showSettings) {
   let models = { providers: [], default: null, overrides: {} }, speech = null;
-  let workspace = "", acpCommand = "", fieldSequence = 0;
+  let workspace = "", fieldSequence = 0;
   const fields = new Map();
   const missing = (label) => (value) => typeof value !== "string" || !value.trim() ? `请填写${label}。` : "";
   function forget(prefix) {
@@ -92,6 +93,8 @@ export function initConfiguration(action, showSettings) {
     const key = [...fields.keys()].sort((a, b) => b.length - a.length).find((key) => path === key || path.startsWith(`${key}.`) || path.startsWith(`${key}[`));
     const target = fields.get(key) ?? fields.get("configuration");
     message(target, error?.message || String(error));
+    const details = target[0]?.closest?.("details");
+    if (details) details.open = true;
     if (target[0] === $("config")) $("config-details").open = true;
     (target[0] ?? target[1]).scrollIntoView?.({ block: "center", behavior: "instant" });
     target[0]?.focus({ preventScroll: true });
@@ -129,13 +132,10 @@ export function initConfiguration(action, showSettings) {
     picker.setAttribute("aria-label", `选择${label}`);
     wrapper.append(field, picker); return wrapper;
   }
+  const agents = acpSettings({ node, button, input, field, bind, pathInput, forget });
   function renderRuntimePaths() {
-    forget("workspace"); forget("acp.command");
-    const fields = [pathInput("工作区文件夹", workspace, (value) => { workspace = value; }, true, "workspace")];
-    try {
-      if (JSON.parse($("config").value).acp) fields.push(pathInput("ACP 可执行文件", acpCommand, (value) => { acpCommand = value; }, false, "acp.command"));
-    } catch { /* Keep the path controls available while the JSON draft is incomplete. */ }
-    $("runtime-paths").replaceChildren(...fields);
+    forget("workspace");
+    $("runtime-paths").replaceChildren(pathInput("工作区文件夹", workspace, (value) => { workspace = value; }, true, "workspace"));
   }
   function rewriteReferences(oldProvider, oldModel, replacement) {
     const matches = (ref) => ref?.provider === oldProvider && (oldModel === undefined || ref.model === oldModel);
@@ -277,18 +277,19 @@ export function initConfiguration(action, showSettings) {
     models.providers ??= []; models.overrides ??= {}; models.default ??= null;
     speech = value.speech ?? null;
     workspace = value.workspace ?? "";
-    acpCommand = value.acp?.command ?? "";
+    agents.load(value.acp, value.acp_fallbacks);
     delete value.workspace;
-    if (value.acp) delete value.acp.command;
+    delete value.acp; delete value.acp_fallbacks;
     delete value.models; delete value.speech;
     $("config").value = JSON.stringify(value, null, 2);
     renderProviders(); renderSelections(); renderSpeech(); renderRuntimePaths();
     const feedback = $("config-json-feedback"); feedback.hidden = true; feedback.textContent = "";
-    for (const path of ["configuration", "acp", "limits"]) fields.set(path, [$("config"), feedback]);
+    for (const path of ["configuration", "limits"]) fields.set(path, [$("config"), feedback]);
   }
-  $("config").oninput = renderRuntimePaths;
+  $("config").oninput = () => { $("config-json-feedback").hidden = true; };
   $("settings").onclick = () => action(async () => {
-    load(await call("configuration"));
+    const [configuration] = await Promise.all([call("configuration"), agents.detect()]);
+    load(configuration);
     $("config-feedback").textContent = "";
     $("active-config").hidden = true;
     showSettings(true);
@@ -325,9 +326,9 @@ export function initConfiguration(action, showSettings) {
     catch { throw { field: "configuration", message: "Orchestrator 配置不是有效的 JSON，请检查括号、逗号和引号。" }; }
     if (!configuration || typeof configuration !== "object" || Array.isArray(configuration)) throw { field: "configuration", message: "Orchestrator 配置须为 JSON 对象。" };
     if ("models" in configuration || "speech" in configuration || "model" in configuration) throw { field: "configuration", message: "请通过上方表单配置模型与语音能力。" };
-    if ("workspace" in configuration || (configuration.acp && "command" in configuration.acp)) throw { field: "configuration", message: "请通过系统选择器填写本地路径。" };
-    if (configuration.acp) configuration.acp.command = acpCommand;
-    await call("configuration_save", { configuration: { ...configuration, workspace, models, speech } });
+    if ("workspace" in configuration) throw { field: "configuration", message: "请通过系统选择器填写本地路径。" };
+    if ("acp" in configuration || "acp_fallbacks" in configuration) throw { field: "configuration", message: "请通过 ACP Agent 表单配置启动程序和参数。" };
+    await call("configuration_save", { configuration: { ...configuration, ...agents.configuration(), workspace, models, speech } });
     load(await call("configuration"));
     $("config-feedback").textContent = "已保存并应用。";
     $("active-config").hidden = true;
@@ -337,7 +338,10 @@ export function initConfiguration(action, showSettings) {
     $("config-feedback").textContent = "已重新加载。"; $("active-config").hidden = true;
   });
   $("config-active").onclick = () => configure(async () => {
-    $("active-config").textContent = JSON.stringify(await call("configuration_active"), null, 2);
+    const active = clone(await call("configuration_active"));
+    if (active.acp) active.acp = active.acp.agent_id;
+    if (active.acp_fallbacks) active.acp_fallbacks = active.acp_fallbacks.map((agent) => agent.agent_id);
+    $("active-config").textContent = JSON.stringify(active, null, 2);
     $("active-config").hidden = false;
   });
 }

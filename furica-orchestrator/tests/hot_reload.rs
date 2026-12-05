@@ -109,14 +109,21 @@ async fn provider() -> (
     (endpoint, rx, closed, stopped, task)
 }
 
-async fn completed(orchestrator: &Orchestrator, session: uuid::Uuid) {
+async fn completed(orchestrator: &Orchestrator, count: usize) {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let page = orchestrator
-                .page(Some(session), "messages".into(), 0, 200)
+                .page(None, "messages".into(), 0, 200)
                 .await
                 .unwrap();
-            if page.to_string().contains("reply") {
+            if page["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| m["category"] == "execution_result")
+                .count()
+                >= count
+            {
                 break;
             }
             tokio::task::yield_now().await;
@@ -143,12 +150,11 @@ async fn update_rebuilds_model_and_reload_applies_sql_and_same_config_prompt_edi
     )
     .unwrap();
     let orchestrator = start(initial).await;
-    let session = seed_session(directory.path());
     orchestrator.input("first".into()).await.unwrap();
     let request = requests_a.recv().await.unwrap();
     assert_eq!(request["model"], "test");
     assert_eq!(request["messages"][0]["content"], "initial");
-    completed(&orchestrator, session.id).await;
+    completed(&orchestrator, 1).await;
 
     let mut changed = serde_json::to_value(orchestrator.config()).unwrap();
     changed["models"]["providers"][0]["base_url"] =
@@ -165,13 +171,12 @@ async fn update_rebuilds_model_and_reload_applies_sql_and_same_config_prompt_edi
         .update_configuration(serde_json::from_value(changed).unwrap())
         .await
         .unwrap();
-    let session = seed_session(directory.path());
     orchestrator.input("second".into()).await.unwrap();
     let request = requests_b.recv().await.unwrap();
     assert_eq!(request["model"], "second");
     assert_eq!(request["max_tokens"], 91);
     assert_eq!(request["messages"][0]["content"], "updated 简体中文");
-    completed(&orchestrator, session.id).await;
+    completed(&orchestrator, 2).await;
 
     let (store, _) =
         ConfigStore::open(directory.path().join("configuration.sqlite3"), None).unwrap();
@@ -197,12 +202,11 @@ async fn update_rebuilds_model_and_reload_applies_sql_and_same_config_prompt_edi
     )
     .unwrap();
     orchestrator.reload_configuration().await.unwrap();
-    let session = seed_session(directory.path());
     orchestrator.input("third".into()).await.unwrap();
     let request = requests_b.recv().await.unwrap();
     assert_eq!(request["max_tokens"], 92);
     assert_eq!(request["messages"][0]["content"], "same config new prompt");
-    completed(&orchestrator, session.id).await;
+    completed(&orchestrator, 3).await;
     assert!(requests_a.try_recv().is_err());
     orchestrator.shutdown().await.unwrap();
     stop_a.cancel();
@@ -225,7 +229,6 @@ async fn failed_candidate_keeps_inflight_request_and_old_configuration() {
     )
     .unwrap();
     let orchestrator = start(serde_json::from_value(value).unwrap()).await;
-    seed_session(directory.path());
     orchestrator.input("hold".into()).await.unwrap();
     requests.recv().await.unwrap();
     std::fs::write(directory.path().join("system-prompt.toml"), "bad = true").unwrap();
@@ -299,7 +302,6 @@ async fn update_interrupts_acp_questions_and_voice_and_keeps_history() {
         true,
     )
     .await;
-    seed_session(directory.path());
     orchestrator.input("run".into()).await.unwrap();
     until(|| executor.prompts.load(Ordering::Acquire) == 1).await;
     let lease = orchestrator.open_voice_input("shell".into()).await.unwrap();
@@ -667,7 +669,6 @@ async fn model_selection_keeps_old_task_and_its_source_while_new_tasks_use_new_m
     )
     .unwrap();
     let orchestrator = start(initial).await;
-    let session = seed_session(directory.path());
     orchestrator.input("first".into()).await.unwrap();
     let (old, finish_old) = tokio::time::timeout(Duration::from_secs(3), requests.recv())
         .await
@@ -702,7 +703,7 @@ async fn model_selection_keeps_old_task_and_its_source_while_new_tasks_use_new_m
     );
     assert_eq!(orchestrator.health().await["ready"], true);
     finish_old.send(()).unwrap();
-    completed(&orchestrator, session.id).await;
+    completed(&orchestrator, 1).await;
     orchestrator.input("second".into()).await.unwrap();
     let (new, finish_new) = tokio::time::timeout(Duration::from_secs(3), requests.recv())
         .await
@@ -717,7 +718,7 @@ async fn model_selection_keeps_old_task_and_its_source_while_new_tasks_use_new_m
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             let sources: Vec<_> = store
-                .context(session.id)
+                .context(store.session_ids().unwrap()[0])
                 .unwrap()
                 .messages
                 .into_iter()

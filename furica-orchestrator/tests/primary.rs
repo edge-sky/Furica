@@ -38,7 +38,6 @@ impl Turn {
 struct Controlled {
     calls: Mutex<Vec<ModelRequest>>,
     turns: mpsc::UnboundedSender<Turn>,
-    event_action: Value,
 }
 #[async_trait]
 impl TextModel for Controlled {
@@ -52,23 +51,26 @@ impl TextModel for Controlled {
     ) -> furica_executor::Result<ModelStream> {
         self.calls.lock().unwrap().push(request.clone());
         let instructions = request.instructions.as_deref().unwrap_or("");
-        let immediate = if instructions.starts_with("Decide which candidate") {
-            let owner = request.messages.iter().find_map(|m| match m {
-                ModelMessage::ExecutionContext(v) => v["candidates"]
-                    .as_array()
-                    .and_then(|a| a.first())
-                    .and_then(|v| v["id"].as_str()),
-                _ => None,
-            });
-            Some(
-                owner
-                    .map(|id| json!({"session_id":id}))
-                    .unwrap_or(json!({"new":true})),
-            )
-        } else if instructions.starts_with("Decide whether the session") {
-            Some(json!({"update":false}))
-        } else if instructions.starts_with("Decide how to handle") {
-            Some(self.event_action.clone())
+        let immediate = if instructions.starts_with("Assign topic tags") {
+            let target = request
+                .messages
+                .last()
+                .and_then(|m| {
+                    if let ModelMessage::ExecutionContext(v) = m {
+                        Some(&v["target"])
+                    } else {
+                        None
+                    }
+                })
+                .unwrap();
+            let tags = match target["User"].as_str() {
+                Some("queued B") => json!(["shared", "B"]),
+                Some("queued C") => json!(["C"]),
+                Some("first A") => json!(["A", "shared"]),
+                Some("steer A") => json!(["shared", "A", "shared"]),
+                _ => json!(["test"]),
+            };
+            Some(json!({"tags":tags}))
         } else {
             None
         };
@@ -108,13 +110,14 @@ impl Tts for Speech {
 async fn fixture(
     dir: &std::path::Path,
     voice: bool,
-    action: Value,
+    capacity: usize,
 ) -> (
     Arc<Orchestrator>,
     Arc<Controlled>,
     mpsc::UnboundedReceiver<Turn>,
 ) {
     let mut config = support::config(dir);
+    config.limits.channel_capacity = capacity;
     if voice {
         config.speech = Some(
             furica_orchestrator::configuration::application::SpeechConfig {
@@ -125,12 +128,11 @@ async fn fixture(
         );
     }
     let path = dir.join("configuration.sqlite3");
-    ConfigStore::open(&path, Some(&config)).unwrap();
+    ConfigStore::open(&path, (!path.exists()).then_some(&config)).unwrap();
     let (turns, receiver) = mpsc::unbounded_channel();
     let model = Arc::new(Controlled {
         calls: Mutex::new(vec![]),
         turns,
-        event_action: action,
     });
     let orchestrator = Orchestrator::new(
         Components::new(
@@ -178,8 +180,7 @@ fn store(dir: &std::path::Path) -> SessionStore {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_input_steers_one_primary_and_interruption_only_suppresses_old_output() {
     let dir = tempfile::tempdir().unwrap();
-    let (orchestrator, model, mut turns) =
-        fixture(dir.path(), false, json!({"action":"ignore"})).await;
+    let (orchestrator, model, mut turns) = fixture(dir.path(), false, 128).await;
     let mut events = orchestrator.subscribe();
     orchestrator.input("first".into()).await.unwrap();
     let first = next(&mut turns).await;
@@ -211,9 +212,9 @@ async fn concurrent_input_steers_one_primary_and_interruption_only_suppresses_ol
                 .instructions
                 .as_deref()
                 .unwrap_or("")
-                .starts_with("Decide which candidate"))
+                .starts_with("Assign topic tags"))
             .count(),
-        1
+        3
     );
     first.send(vec![
         ModelEvent::TextDelta {
@@ -268,12 +269,7 @@ async fn concurrent_input_steers_one_primary_and_interruption_only_suppresses_ol
 #[tokio::test]
 async fn background_completion_is_saved_and_router_steers_the_running_primary() {
     let dir = tempfile::tempdir().unwrap();
-    let (orchestrator, _, mut turns) = fixture(
-        dir.path(),
-        false,
-        json!({"action":"steer","instruction":"incorporate the child result"}),
-    )
-    .await;
+    let (orchestrator, _, mut turns) = fixture(dir.path(), false, 128).await;
     let mut events = orchestrator.subscribe();
     orchestrator.input("do work".into()).await.unwrap();
     let id = primary(&orchestrator).await;
@@ -335,77 +331,46 @@ async fn background_completion_is_saved_and_router_steers_the_running_primary() 
 }
 
 #[tokio::test]
-async fn completed_parent_is_replaced_only_when_router_requests_a_child_result_reply() {
-    for action in ["ignore", "reply", "invalid"] {
-        let dir = tempfile::tempdir().unwrap();
-        let decision = if action == "ignore" {
-            json!({"action":"ignore"})
-        } else if action == "invalid" {
-            json!({"action":"reply","instruction":"unexpected","extra":true})
-        } else {
-            json!({"action":"reply","instruction":"report completion"})
-        };
-        let (orchestrator, model, mut turns) = fixture(dir.path(), false, decision).await;
-        let mut events = orchestrator.subscribe();
-        orchestrator.input("delegate".into()).await.unwrap();
-        let id = primary(&orchestrator).await;
-        next(&mut turns).await.send(support::tool(
-            "create_subtask",
-            "child",
-            json!({"prompt":"background"}),
-        ));
-        let a = next(&mut turns).await;
-        let b = next(&mut turns).await;
-        let (child, parent) = if a
-            .request
-            .instructions
-            .as_deref()
-            .unwrap()
-            .contains("background subtask")
-        {
-            (a, b)
-        } else {
-            (b, a)
-        };
-        parent.answer("delegated");
-        terminal(&orchestrator, id).await;
-        child.answer("finished in background");
-        if action == "reply" {
-            let reply = next(&mut turns).await;
-            let successor = primary(&orchestrator).await;
-            assert_ne!(successor, id);
-            reply.answer("completion report");
-            terminal(&orchestrator, successor).await;
-        } else {
-            if action == "invalid" {
-                assert_eq!(
-                    event(&mut events, "error").await["code"],
-                    "subtask_routing_failed"
-                );
-            }
-            support::until(|| {
-                model.calls.lock().unwrap().iter().any(|r| {
-                    r.instructions
-                        .as_deref()
-                        .unwrap_or("")
-                        .starts_with("Decide how to handle")
-                })
-            })
-            .await;
-            assert!(
-                tokio::time::timeout(Duration::from_millis(30), turns.recv())
-                    .await
-                    .is_err()
-            );
-        }
-        orchestrator.shutdown().await.unwrap();
-    }
+async fn completed_parent_is_replaced_by_a_main_for_the_child_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let (orchestrator, _, mut turns) = fixture(dir.path(), false, 128).await;
+    orchestrator.input("delegate".into()).await.unwrap();
+    let id = primary(&orchestrator).await;
+    next(&mut turns).await.send(support::tool(
+        "create_subtask",
+        "child",
+        json!({"prompt":"background"}),
+    ));
+    let a = next(&mut turns).await;
+    let b = next(&mut turns).await;
+    let (child, parent) = if a
+        .request
+        .instructions
+        .as_deref()
+        .unwrap()
+        .contains("background subtask")
+    {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    parent.answer("delegated");
+    terminal(&orchestrator, id).await;
+    child.answer("finished in background");
+
+    let reply = next(&mut turns).await;
+    let successor = primary(&orchestrator).await;
+    assert_ne!(successor, id);
+    reply.answer("completion report");
+    terminal(&orchestrator, successor).await;
+
+    orchestrator.shutdown().await.unwrap();
 }
 
 #[tokio::test]
 async fn cancelled_subtask_emits_structured_completion_without_cancelling_parent() {
     let dir = tempfile::tempdir().unwrap();
-    let (orchestrator, _, mut turns) = fixture(dir.path(), false, json!({"action":"ignore"})).await;
+    let (orchestrator, _, mut turns) = fixture(dir.path(), false, 128).await;
     let mut events = orchestrator.subscribe();
     orchestrator.input("delegate".into()).await.unwrap();
     let id = primary(&orchestrator).await;
@@ -451,7 +416,7 @@ async fn cancelled_subtask_emits_structured_completion_without_cancelling_parent
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn interruption_clears_audio_and_reconciles_old_progress_without_completing_new_speech() {
     let dir = tempfile::tempdir().unwrap();
-    let (orchestrator, _, mut turns) = fixture(dir.path(), true, json!({"action":"ignore"})).await;
+    let (orchestrator, _, mut turns) = fixture(dir.path(), true, 128).await;
     let voice = orchestrator.open_voice_input("test".into()).await.unwrap();
     let channel: Uuid = serde_json::from_value(voice["channel_id"].clone()).unwrap();
     let token = voice["voice_token"].as_str().unwrap();
@@ -537,7 +502,7 @@ async fn interruption_clears_audio_and_reconciles_old_progress_without_completin
 #[tokio::test]
 async fn vad_onset_enters_the_same_output_interruption_path_without_cancelling_primary() {
     let dir = tempfile::tempdir().unwrap();
-    let (orchestrator, _, mut turns) = fixture(dir.path(), true, json!({"action":"ignore"})).await;
+    let (orchestrator, _, mut turns) = fixture(dir.path(), true, 128).await;
     let voice = orchestrator
         .open_voice_input("vad-test".into())
         .await
@@ -570,8 +535,7 @@ async fn vad_onset_enters_the_same_output_interruption_path_without_cancelling_p
 async fn cancelled_or_failed_primary_does_not_prevent_a_successor() {
     for fail in [false, true] {
         let dir = tempfile::tempdir().unwrap();
-        let (orchestrator, _, mut turns) =
-            fixture(dir.path(), false, json!({"action":"ignore"})).await;
+        let (orchestrator, _, mut turns) = fixture(dir.path(), false, 128).await;
         orchestrator.input("first".into()).await.unwrap();
         let first = next(&mut turns).await;
         let id = primary(&orchestrator).await;
@@ -615,9 +579,9 @@ async fn cancelled_or_failed_primary_does_not_prevent_a_successor() {
 }
 
 #[tokio::test]
-async fn removing_default_model_keeps_steering_on_the_existing_primary_model() {
+async fn removing_tag_model_rejects_new_input_and_preserves_the_running_main() {
     let dir = tempfile::tempdir().unwrap();
-    let (orchestrator, _, mut turns) = fixture(dir.path(), false, json!({"action":"ignore"})).await;
+    let (orchestrator, _, mut turns) = fixture(dir.path(), false, 128).await;
     orchestrator.input("first".into()).await.unwrap();
     let first = next(&mut turns).await;
     let id = primary(&orchestrator).await;
@@ -625,18 +589,15 @@ async fn removing_default_model_keeps_steering_on_the_existing_primary_model() {
     config.models = Default::default();
     orchestrator.update_configuration(config).await.unwrap();
     assert_eq!(orchestrator.health().await["text_available"], true);
-    orchestrator.input("supplement".into()).await.unwrap();
-    assert_eq!(primary(&orchestrator).await, id);
-    first.answer("first step");
-    let continued = next(&mut turns).await;
-    assert!(
-        continued
-            .request
-            .messages
-            .iter()
-            .any(|m| matches!(m,ModelMessage::User(text) if text == "supplement"))
+    assert_eq!(
+        orchestrator
+            .input("supplement".into())
+            .await
+            .unwrap_err()
+            .code,
+        "model_unavailable"
     );
-    continued.answer("completed with original model");
+    first.answer("completed with original model");
     terminal(&orchestrator, id).await;
     assert_eq!(
         orchestrator
@@ -647,4 +608,79 @@ async fn removing_default_model_keeps_steering_on_the_existing_primary_model() {
         "model_unavailable"
     );
     orchestrator.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn exact_tags_steer_past_fifo_and_queued_input_loads_the_new_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, _, mut turns) = fixture(dir.path(), false, 1).await;
+    host.input("first A".into()).await.unwrap();
+    let first = next(&mut turns).await;
+    let original = primary(&host).await;
+    host.steer_task(original, "queued B".into()).await.unwrap();
+    host.input("queued C".into()).await.unwrap();
+    host.input("steer A".into()).await.unwrap();
+    first.answer("before steering");
+    let steered = next(&mut turns).await;
+    let users = |t: &Turn| {
+        t.request
+            .messages
+            .iter()
+            .filter_map(|m| {
+                if let ModelMessage::User(s) = m {
+                    Some(s.clone())
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(users(&steered), ["first A", "steer A"]);
+    assert_eq!(primary(&host).await, original);
+    steered.answer("A finished after B was queued");
+    let b = next(&mut turns).await;
+    assert_ne!(primary(&host).await, original);
+    assert_eq!(users(&b).last().unwrap(), "queued B");
+    assert!(!users(&b).contains(&"queued C".into()));
+    assert!(b.request.messages.iter().any(
+        |m| matches!(m, ModelMessage::Assistant(a) if a.text()=="A finished after B was queued")
+    ));
+    b.answer("B done");
+    let c = next(&mut turns).await;
+    assert_eq!(users(&c), ["queued C"]);
+    let task = primary(&host).await;
+    c.answer("C done");
+    terminal(&host, task).await;
+    host.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn restart_resumes_waiting_input_without_replaying_consumed_main() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, _, mut turns) = fixture(dir.path(), false, 128).await;
+    host.input("first A".into()).await.unwrap();
+    let _running = next(&mut turns).await;
+    host.input("queued B".into()).await.unwrap();
+    host.shutdown().await.unwrap();
+    drop(host);
+
+    let (host, _, mut turns) = fixture(dir.path(), false, 128).await;
+    let resumed = next(&mut turns).await;
+    assert!(
+        matches!(resumed.request.messages.last(),Some(ModelMessage::User(text)) if text=="queued B")
+    );
+    let task = primary(&host).await;
+    resumed.answer("resumed");
+    terminal(&host, task).await;
+    assert_eq!(
+        host.query()
+            .await
+            .unwrap()
+            .messages
+            .iter()
+            .filter(|m| matches!(&m.content, MessageContent::Model(ModelMessage::User(_))))
+            .count(),
+        2
+    );
+    host.shutdown().await.unwrap();
 }

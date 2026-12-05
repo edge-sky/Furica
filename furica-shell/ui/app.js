@@ -1,6 +1,6 @@
 import { call, listen } from "./infrastructure/orchestrator.js";
 import { $ } from "./infrastructure/dom.js";
-import { historyTitle, resetRecords, selectHistory, turnHistoryPage, historyControls, refreshSessions, refreshRecords } from "./application/history.js";
+import { resetRecords, turnHistoryPage, historyControls, refreshRecords } from "./application/history.js";
 import { initTasks, refreshTasks, taskControls } from "./application/tasks.js";
 import { initConfiguration, refreshReplyModel, replyModelControls } from "./application/configuration.js";
 
@@ -38,7 +38,7 @@ function controls() {
   $("voice-pause").setAttribute("aria-pressed", String(paused));
   $("voice-panel").dataset.paused = String(paused);
   $("composer-hint").textContent = voice ? "持续语音已开启" : "⌘ Enter 发送";
-  $("title").textContent = resource === "tasks" ? "执行任务 · 全部话题与内部任务" : historyTitle();
+  $("title").textContent = resource === "tasks" ? "执行任务" : "对话";
   $("resource-description").textContent = resource === "messages" ? "输入消息，Furica 自动组织上下文" : resource === "tasks" ? "查看进度、补充指令或取消任务" : Array.from($("tabs").children).find((b) => b.dataset.resource === resource)?.textContent || "";
   replyModelControls(busy, health.ready);
   historyControls(busy); taskControls(busy, health.ready);
@@ -60,19 +60,11 @@ function showResource(value) {
   $("more-menu").open = false;
 }
 
-function showHistory(open) {
-  $("history-sidebar").hidden = !open;
-  $("history-scrim").hidden = !open;
-  $("workspace").dataset.history = String(open);
-  $("history-toggle").setAttribute("aria-expanded", String(open));
-  $("history-toggle").setAttribute("aria-label", open ? "收起话题历史" : "展开话题历史");
-}
 function showSettings(open) {
   $("configuration").hidden = !open;
   $("conversation").hidden = open;
   $("workspace").dataset.view = open ? "settings" : "conversation";
   $("settings").setAttribute("aria-pressed", String(open));
-  if (open) showHistory(false);
 }
 
 async function refresh() {
@@ -87,10 +79,6 @@ async function refresh() {
       $("health").textContent = health.updating ? "正在应用配置…" : `${health.ready ? "就绪" : "未就绪"} · 存储 ${health.storage || "未知"}`;
       controls();
       await refreshReplyModel();
-      await refreshSessions((session) => action(async () => {
-        selectHistory(session); showResource("messages");
-        showSettings(false); showHistory(false);
-      }));
       if (resource === "tasks") await refreshTasks();
       else await refreshRecords(resource);
       controls();
@@ -155,18 +143,15 @@ $("voice-pause").onkeyup = (event) => {
 window.addEventListener("blur", releaseInput);
 document.addEventListener("visibilitychange", () => { if (document.hidden) releaseInput(); });
 $("refresh").onclick = () => action(async () => {});
-$("history-toggle").onclick = () => { showSettings(false); showHistory($("history-sidebar").hidden); };
-for (const id of ["history-close", "history-scrim"]) $(id).onclick = () => { showHistory(false); $("history-toggle").focus(); };
 $("home").onclick = (event) => { event.preventDefault(); showSettings(false); return action(async () => showResource("messages")); };
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
-  if (!$("history-sidebar").hidden) { showHistory(false); $("history-toggle").focus(); }
   if ($("more-menu").open) { $("more-menu").open = false; $("more-menu").querySelector("summary").focus(); }
 });
 document.addEventListener("click", (event) => { if (!$("more-menu").contains(event.target)) $("more-menu").open = false; });
 for (const button of $("tabs").children) button.onclick = () => action(async () => showResource(button.dataset.resource));
-for (const type of ["sessions", "records"]) for (const [direction, delta] of [["prev", -1], ["next", 1]]) {
-  $(`${type}-${direction}`).onclick = () => action(async () => turnHistoryPage(type, delta));
+for (const [direction, delta] of [["prev", -1], ["next", 1]]) {
+  $(`records-${direction}`).onclick = () => action(async () => turnHistoryPage(delta));
 }
 $("steering-input").oninput = controls;
 initTasks(action); initConfiguration(action, showSettings);
@@ -179,7 +164,7 @@ function transcript(payload) {
   // These are Orchestrator transcript records, bounded to recent previews; full results
   // remain available through task/history queries after event loss or resync.
   const previous = transcripts.get(key);
-  transcripts.set(key, previous && !payload.final_chunk
+  transcripts.set(key, previous && !payload.final_chunk && !payload.snapshot
     ? { ...payload, text: previous.text + payload.text } : payload);
   while (transcripts.size > 20) transcripts.delete(transcripts.keys().next().value);
   $("transcript").replaceChildren();

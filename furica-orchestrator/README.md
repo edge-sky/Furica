@@ -3,15 +3,9 @@
 Furica 桌面应用的内嵌业务编排层。组织上下文并通过 Executor 调度推理、识别和语音合成任务，
 由外壳负责音频设备、权限、AEC、重采样和播放。源码仅依赖既有模块的公开接口。
 
-正常交互使用 `Orchestrator::input` 与 `Orchestrator::open_voice_input`，由 Orchestrator Router 判别内部 Session，
-组装上下文后提交 Executor 任务。音频识别、推理与流式语音合成均可独立调度；任务查询、取消、
-Steering 与持久化记录见 [Orchestrator / Executor 任务边界](../docs/orchestrator-executor-task-refactor.md)。
-Session 由 Router 内部创建与选择；客户端只提交输入，不指定或切换 Session。
+文字和语音转写进入统一的消息入口。Orchestrator 持有一个 main 和以消息 ID 排序的 SQLite 等待队列。标签判别、ReAct、识别和合成都通过 Executor 调度。任务查询、取消和执行记录见 [Orchestrator / Executor 任务边界](../docs/orchestrator-executor-task-refactor.md)。
 
-Orchestrator 维护唯一主任务：运行中新输入直接 Steering；否则经过 Router 归属判断后新建并更新标志。
-`health()` 的 `primary_task_id` 暴露当前运行任务。主任务可通过 `create_subtask(prompt)` 派发后台任务，
-完成事件保存后由 Router 判断忽略、Steering 或回复；需要响应时复用当前主任务，或在其已结束时新建。
-子任务使用 reply 的模型选择，事件判断使用 route，子任务不直接向用户输出或递归派发。
+`health()` 的 `primary_task_id` 暴露运行中的 main。主任务可以通过 `create_subtask(prompt)` 派发后台任务。子任务继承父任务实际使用的上下文及 ACP 工具，使用 `reply` 模型。完成事件作为结构化消息进入标签判别和 main 调度。
 
 `interrupt()` 与 VAD 起声只打断当前回答的文本和音频输出，保留主任务执行。
 音频队列由 Orchestrator 持有并先清空，再通知 Shell 清设备缓冲、丢弃旧代次输出。
@@ -67,11 +61,11 @@ Orchestrator 保持未就绪，不发布候选实例；排除故障后再次保�
 | `configuration_providers` / `configuration_models` | 供应商与模型，分别保留列表顺序；模型能力使用 0/1 INTEGER |
 | `configuration_model_selections` | 默认模型（`purpose='default'`）及用途覆盖，外键引用供应商下的模型 |
 | `configuration_speech` / `configuration_stt` / `configuration_tts` | 可选语音配置、REAL 类型的 VAD 阈值及对应供应商字段 |
-| `configuration_acp` / `configuration_acp_args` | 可选 ACP 配置及按 `position` 排序的启动参数 |
+| `configuration_acp` / `configuration_acp_args` | 默认 ACP 配置及有序备用配置，每个 Agent 分别保存启动参数 |
 
 配置表使用 STRICT 类型约束；默认值与现有配置类型一致，省略可选模块时不保存对应行。
 读取在同一事务快照中组装并校验配置，不改写数据库；整份保存采用事务替换，切换协议或关闭模块不会遗留旧字段。
-数据库版本为 6。首次打开版本 4 时，将键值配置事务迁移为结构化表。打开版本 5 时，事务移除监听和令牌列以及 Origin 表。
+数据库版本为 7。版本 6 的单 Agent 及其参数会迁移到默认位置。首次打开版本 4 时，将键值配置事务迁移为结构化表。打开版本 5 时，事务移除监听和令牌列以及 Origin 表。
 迁移保留会话与任务表，失败时回滚表结构、数据和版本。
 版本 4 仍只接受当前模型目录与明文凭证结构，不兼容更早的单模型或环境变量引用配置；其他数据库版本拒绝打开。
 直接修改数据库只改变保存配置，不会立即更新运行实例；显式 reload 才应用。
@@ -126,19 +120,12 @@ let strategy = TemplateStrategy::new("补充上下文：{{context}}");
 let prompt = strategy.build(&[("context", "调用方准备的信息")], 4096)?;
 ```
 
-Router 的路由、总结、澄清、描述维护判断和描述生成统一通过 `prompts::render_router` 选择模板并构造提示词。
-数据目录可提供 `router-prompts.toml`，使用 `route`、`summary`、`clarify`、`description_judgment`、`description`、`event` 字符串键覆盖对应模板；
-文件或键缺失时使用内置模板，文件损坏或值不合法时返回错误。每次上下文组织重新读取，编辑后无需重载配置。
-Router 模板支持与系统模板相同的 `language`、`timezone`、`workspace` 变量，文件上限 1 MiB，构造结果受 `limits.max_context_bytes` 约束。
-
-模板读取由 `infrastructure/prompts.rs` 负责；提示词构造本身不读取文件、不查询会话或调用模型。
-用户输入、候选会话、历史和工具结果继续作为消息数据交给 Executor。子任务事件通过 ExecutionContext 传入；event 判断返回 `{"action":"ignore"}`，或带 `instruction` 的 `steer` / `reply`，不将事件伪装为用户输入。
+输入和执行结果各提交一次 `tag` 任务，使用 `route` 用途选择模型。数据目录的 `router-prompts.toml` 可通过 `tag` 字符串覆盖内置提示词，支持 `language`、`timezone`、`workspace` 变量。标签任务读取目标消息及其之前最近 10 条完整输入、事件或回复，仅给目标生成标签。标签返回格式为 `{"tags":["主题"]}`。
 
 ## 内嵌调用
 
 Shell 使用 `input(text)`、`open_voice_input(owner)` 和任务控制接口，通过 `subscribe()` 接收事件。
-文本输入优先 Steering 运行中的主任务；没有主任务时经 Router 判断归属。
-历史查询不改变下一次输入的归属。
+用户输入和结构化事件共用全局消息历史。SQLite 保存类别和去重标签，以及等待 main 的消息 ID。与正在运行的 main 起始标签集合完全相同的输入进入 steering，其余输入按到达顺序调度。Executor 开始任务和消费 steering 时，按共同标签数量和新近程度查询已处理记忆，按时间顺序交给模型。最终结果继承输入标签，二次判别只追加标签。
 
 语音流由 Orchestrator 接收和分段，每段通过 Executor STT 任务识别；识别结果经保守清理后进入同一个输入流程。
 `voice/domain.rs` 清理有明确分隔的“呃、额、嗯”等犹豫声，清理后为空或仅标点则不路由、不创建业务会话。

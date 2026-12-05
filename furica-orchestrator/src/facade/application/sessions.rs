@@ -1,17 +1,9 @@
 use crate::{Orchestrator, Result};
-use furica_executor::sessions::{Session, SessionData};
+use furica_executor::sessions::SessionData;
 use serde_json::Value;
 use uuid::Uuid;
 
 impl Orchestrator {
-    pub(super) async fn create_session(&self) -> Result<Session> {
-        self.accepting()?;
-        let state = self.state.lock().await;
-        self.usable(&state)?;
-        let session = self.database(|store| store.create_session()).await?;
-        self.emit(serde_json::json!({"kind":"sessions_changed"}));
-        Ok(session)
-    }
     pub async fn session_status(&self, id: Uuid) -> Result<Value> {
         self.flush().await?;
         let session = self.database(move |store| store.session(id)).await?;

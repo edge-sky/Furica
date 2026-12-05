@@ -20,7 +20,7 @@ fn sqlite_initialization_commit_and_rollback_are_explicit() {
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))
             .unwrap(),
-        6
+        7
     );
     assert_eq!(
         ConfigStore::open(&path, Some(&c)).err().unwrap().code,
@@ -40,7 +40,7 @@ fn sqlite_initialization_commit_and_rollback_are_explicit() {
     db.execute_batch("CREATE TRIGGER fail_save BEFORE INSERT ON host_configuration BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap();
     assert!(store.save(&original).is_err());
     assert_eq!(store.read().unwrap().limits.inference_timeout_ms, 42_000);
-    db.execute_batch("PRAGMA user_version=7;").unwrap();
+    db.execute_batch("PRAGMA user_version=8;").unwrap();
     assert_eq!(
         ConfigStore::open(&path, None).err().unwrap().code,
         "unsupported_database"
@@ -242,7 +242,7 @@ fn v5_migration_removes_http_settings_and_preserves_sessions_and_configuration()
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
             .unwrap(),
-        6
+        7
     );
     assert_eq!(
         db.query_row(
@@ -632,6 +632,8 @@ fn pagination_and_context_are_scoped_to_the_requested_conversation() {
     let messages: Vec<_> = (1..=3)
         .map(|sequence| {
             SessionEvent::MessageRecorded(Message {
+                category: Default::default(),
+                tags: Default::default(),
                 id: uuid::Uuid::new_v4(),
                 session_id: first.id,
                 acp_session_id: None,
@@ -687,7 +689,6 @@ async fn failed_delivery_never_starts_prepared_work_and_retry_executes_once() {
         false,
     )
     .await;
-    let session = seed_session(dir.path());
     let db = rusqlite::Connection::open(dir.path().join("configuration.sqlite3")).unwrap();
     db.execute_batch(
         "CREATE TRIGGER fail_run BEFORE INSERT ON runs BEGIN SELECT RAISE(ABORT,'injected'); END;",
@@ -715,9 +716,35 @@ async fn failed_delivery_never_starts_prepared_work_and_retry_executes_once() {
     orchestrator.flush().await.unwrap();
     assert_eq!(execution.opened.load(Ordering::Acquire), 1);
     orchestrator.shutdown().await.unwrap();
-    let data = SessionStore::new(dir.path().join("configuration.sqlite3"), 64 * 1024 * 1024)
-        .context(session.id)
-        .unwrap();
+    let store = SessionStore::new(dir.path().join("configuration.sqlite3"), 64 * 1024 * 1024);
+    let data = store.context(store.session_ids().unwrap()[0]).unwrap();
     data.validate().unwrap();
     assert_eq!(data.runs.len(), 1);
+}
+
+#[test]
+fn configured_backups_keep_their_own_arguments_and_order_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.sqlite");
+    let mut original = config(dir.path());
+    let (store, _) = ConfigStore::open(&path, Some(&original)).unwrap();
+    for name in ["backup-b", "backup-a"] {
+        let mut agent = original.acp.clone().unwrap();
+        agent.agent_id = name.into();
+        agent.args = vec!["two words".into(), name.into()];
+        original.acp_fallbacks.push(agent);
+    }
+    store.save(&original).unwrap();
+    let (_, restored) = ConfigStore::open(&path, None).unwrap();
+    assert_eq!(
+        serde_json::to_value(restored).unwrap(),
+        serde_json::to_value(&original).unwrap()
+    );
+    original.acp_fallbacks[0].agent_id = original.acp.as_ref().unwrap().agent_id.clone();
+    assert_eq!(
+        store.save(&original).unwrap_err().field.as_deref(),
+        Some("acp_fallbacks[0].agent_id")
+    );
+    original.acp = None;
+    assert!(store.save(&original).is_err());
 }

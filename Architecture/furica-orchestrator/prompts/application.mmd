@@ -1,6 +1,6 @@
 %% 范围：提示词策略选择与模板构造，不拥有 Session 或执行任务。
 %% 上层：flow.mmd
-%% 依据：furica-orchestrator/src/prompts/application.rs; furica-orchestrator/src/facade/application/routing/router.rs; furica-orchestrator/src/infrastructure/prompts.rs
+%% 依据：furica-orchestrator/src/prompts/application.rs; furica-orchestrator/src/facade/application/routing/conversation.rs; furica-orchestrator/src/infrastructure/prompts.rs
 flowchart TD
     input["接收入口、请求用途与调用方准备的信息"] --> select["选择对应用途的模板策略<br/>使用覆盖模板或内置默认"]
     template["外部：调用方提供的模板内容"]:::external --> select

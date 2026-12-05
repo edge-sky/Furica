@@ -1,8 +1,5 @@
 mod support;
-use furica_executor::{
-    sessions::{MessageContent, SessionState},
-    text_model::ModelMessage,
-};
+use furica_executor::{sessions::MessageCategory, text_model::ModelMessage};
 use furica_orchestrator::{
     Components, Orchestrator,
     infrastructure::sqlite::{ConfigStore, SessionStore},
@@ -29,22 +26,33 @@ async fn orchestrator(dir: &std::path::Path, model: Arc<Model>) -> Arc<Orchestra
     .unwrap()
 }
 #[tokio::test]
-async fn unbound_input_routes_and_maintains_description_without_recursive_maintenance() {
+async fn result_inherits_input_tags_and_receives_secondary_tags() {
     let dir = tempfile::tempdir().unwrap();
     let model = Arc::new(Model::default());
     model.script.lock().unwrap().extend([
-        answer("{\"new\":true}"),
+        answer(r#"{"tags":["sql","memory","sql"]}"#),
         answer("reply"),
-        answer("{\"update\":true}"),
-        answer("session purpose"),
+        answer(r#"{"tags":["index"]}"#),
     ]);
-    let orchestrator = orchestrator(dir.path(), model.clone()).await;
-    orchestrator.input("first request".into()).await.unwrap();
-    let store = SessionStore::new(dir.path().join("configuration.sqlite3"), 64 * 1024 * 1024);
+    let host = orchestrator(dir.path(), model.clone()).await;
+    host.input("first".into()).await.unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         loop {
-            let sessions = store.routing_sessions().unwrap();
-            if sessions.iter().any(|(_, d, _)| d == "session purpose") {
+            let data = host.query().await.unwrap();
+            if let Some(result) = data.messages.iter().find(|m| {
+                m.category == MessageCategory::ExecutionResult && m.tags.contains("index")
+            }) {
+                assert_eq!(
+                    result.tags.iter().map(String::as_str).collect::<Vec<_>>(),
+                    ["index", "memory", "sql"]
+                );
+                let input = data
+                    .messages
+                    .iter()
+                    .find(|m| m.category == MessageCategory::UserInput)
+                    .unwrap();
+                assert_eq!(input.tags.len(), 2);
+                assert!(!input.tags.contains("index"));
                 break;
             }
             tokio::task::yield_now().await;
@@ -52,58 +60,8 @@ async fn unbound_input_routes_and_maintains_description_without_recursive_mainte
     })
     .await
     .unwrap();
-    assert_eq!(model.calls.lock().unwrap().len(), 4);
-    let sessions = store.routing_sessions().unwrap();
-    assert_eq!(sessions.len(), 1);
-    let data = store.context(sessions[0].0.id).unwrap();
-    assert!(data.messages.iter().any(
-        |m| matches!(&m.content,MessageContent::Model(ModelMessage::User(t)) if t=="first request")
-    ));
-    assert!(data.messages.iter().any(|m|matches!(&m.content,MessageContent::Model(ModelMessage::Assistant(a)) if a.text()=="reply")));
-    assert!(!data.messages.iter().any(|m|matches!(&m.content,MessageContent::Model(ModelMessage::Assistant(a)) if a.text().contains("update"))));
-    orchestrator.shutdown().await.unwrap();
-}
-#[tokio::test]
-async fn temporary_clarification_is_summarized_into_resolved_session_before_execution() {
-    let dir = tempfile::tempdir().unwrap();
-    let model = Arc::new(Model::default());
-    let orchestrator = orchestrator(dir.path(), model.clone()).await;
-    let target = seed_session(dir.path());
-    model.script.lock().unwrap().extend([
-        answer("{\"clarify\":true}"),
-        answer("which project?"),
-        answer("{\"update\":false}"),
-    ]);
-    orchestrator
-        .input("continue that work".into())
-        .await
-        .unwrap();
-    until(|| model.calls.lock().unwrap().len() == 3).await;
-    // Let the internal judgment finish before scripting the next request.
-    orchestrator.flush().await.unwrap();
-    model.script.lock().unwrap().extend([
-        answer(&format!("{{\"session_id\":\"{}\"}}", target.id)),
-        answer(
-            "Original request: continue work; clarified project A; all work remains unexecuted.",
-        ),
-        answer("executed"),
-        answer("{\"update\":false}"),
-    ]);
-    orchestrator.input("project A".into()).await.unwrap();
-    until(|| model.calls.lock().unwrap().len() == 7).await;
-    orchestrator.flush().await.unwrap();
-    let store = SessionStore::new(dir.path().join("configuration.sqlite3"), 64 * 1024 * 1024);
-    let sessions = store.routing_sessions().unwrap();
-    assert!(
-        sessions
-            .iter()
-            .any(|(s, _, temp)| *temp && s.state == SessionState::Archived)
-    );
-    {
-        let calls = model.calls.lock().unwrap();
-        assert!(calls[5].messages.iter().any(|m|matches!(m,ModelMessage::ExecutionContext(v) if v["clarified_request"].as_str().is_some_and(|s|s.contains("unexecuted")))));
-    }
-    orchestrator.shutdown().await.unwrap();
+    assert_eq!(model.calls.lock().unwrap().len(), 3);
+    host.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -146,14 +104,14 @@ async fn audio_is_recognized_as_a_executor_task_and_capture_continues_during_pla
     let capture = Arc::new(Capture(std::sync::Mutex::new(Vec::new())));
     let model = Arc::new(Model::default());
     model.script.lock().unwrap().extend([
-        answer("{\"new\":true}"),
+        answer(r#"{"tags":["voice"]}"#),
         tool(
             "speak",
             "speech-call",
             serde_json::json!({"text":"audible reply"}),
         ),
         answer("display reply"),
-        answer("{\"update\":false}"),
+        answer(r#"{"tags":["voice"]}"#),
     ]);
     let path = dir.path().join("configuration.sqlite3");
     ConfigStore::open(&path, Some(&config)).unwrap();
@@ -228,7 +186,7 @@ async fn audio_is_recognized_as_a_executor_task_and_capture_continues_during_pla
     until(|| orchestrator.task(task).unwrap().state == TaskState::Completed).await;
     orchestrator.flush().await.unwrap();
     let store = SessionStore::new(dir.path().join("configuration.sqlite3"), 64 * 1024 * 1024);
-    let session = store.routing_sessions().unwrap()[0].0.id;
+    let session = store.session_ids().unwrap()[0];
     assert!(
         store
             .context(session)
@@ -270,88 +228,105 @@ async fn audio_is_recognized_as_a_executor_task_and_capture_continues_during_pla
 }
 
 #[tokio::test]
-async fn conflicting_router_results_are_rejected_without_creating_business_sessions() {
+async fn invalid_tags_leave_input_visible_and_do_not_start_main() {
     let dir = tempfile::tempdir().unwrap();
     let model = Arc::new(Model::default());
     model
         .script
         .lock()
         .unwrap()
-        .push_back(answer("{\"new\":true,\"clarify\":true}"));
-    let orchestrator = orchestrator(dir.path(), model).await;
+        .push_back(answer(r#"{"tags":[" "]}"#));
+    let host = orchestrator(dir.path(), model).await;
     assert_eq!(
-        orchestrator.input("request".into()).await.unwrap_err().code,
-        "invalid_route"
+        host.input("request".into()).await.unwrap_err().code,
+        "invalid_tags"
     );
-    assert!(
-        SessionStore::new(dir.path().join("configuration.sqlite3"), 64 * 1024 * 1024)
-            .routing_sessions()
-            .unwrap()
-            .is_empty()
-    );
-    orchestrator.shutdown().await.unwrap();
+    assert!(host.health().await["primary_task_id"].is_null());
+    assert!(host.query().await.unwrap().messages[0].tags.is_empty());
+    host.shutdown().await.unwrap();
 }
 
 #[tokio::test]
-async fn router_templates_render_runtime_values_and_reread_edits_without_changing_input() {
+async fn tag_template_edits_apply_at_the_next_input() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("router-prompts.toml");
     std::fs::write(
         &path,
-        "route = 'Decide which candidate session owns input. {{workspace}}; {{language}}; {{timezone}}.'",
+        "tag = 'Assign topic tags in {{language}} within {{workspace}}'",
     )
     .unwrap();
     let model = Arc::new(Model::default());
-    model.script.lock().unwrap().extend([
-        answer("{\"new\":true}"),
-        answer("first reply"),
-        answer("{\"update\":false}"),
-    ]);
-    let orchestrator = orchestrator(dir.path(), model.clone()).await;
-    orchestrator
-        .input("literal {{workspace}} input".into())
-        .await
-        .unwrap();
+    let host = orchestrator(dir.path(), model.clone()).await;
+    host.input("literal {{workspace}}".into()).await.unwrap();
     until(|| model.calls.lock().unwrap().len() == 3).await;
-    orchestrator.flush().await.unwrap();
-    {
-        let calls = model.calls.lock().unwrap();
-        let instructions = calls[0].instructions.as_deref().unwrap();
-        assert!(instructions.contains(dir.path().to_str().unwrap()));
-        assert!(instructions.contains("简体中文; Asia/Shanghai"));
-        assert!(calls[0].messages.iter().any(|message| {
-            matches!(message, ModelMessage::User(text) if text == "literal {{workspace}} input")
-        }));
-        assert!(calls[0].messages.iter().any(|message| {
-            matches!(message, ModelMessage::ExecutionContext(value) if value["candidates"].is_array())
-        }));
-    }
-    std::fs::write(
-        &path,
-        "route = 'Decide which candidate session owns input. Edited {{language}}.'",
-    )
-    .unwrap();
-    model.script.lock().unwrap().extend([
-        answer("{\"new\":true}"),
-        answer("second reply"),
-        answer("{\"update\":false}"),
-    ]);
-    orchestrator.input("second request".into()).await.unwrap();
-    until(|| model.calls.lock().unwrap().len() == 6).await;
-    orchestrator.flush().await.unwrap();
-    assert_eq!(
-        model.calls.lock().unwrap()[3].instructions.as_deref(),
-        Some("Decide which candidate session owns input. Edited 简体中文.")
+    let first = model.calls.lock().unwrap()[0].clone();
+    assert!(
+        first
+            .instructions
+            .unwrap()
+            .contains(dir.path().to_str().unwrap())
     );
-    std::fs::write(&path, "route = '{{unknown}}'").unwrap();
+    assert!(
+        matches!(first.messages.last(),Some(ModelMessage::ExecutionContext(v)) if v["target"]["User"]=="literal {{workspace}}")
+    );
+    std::fs::write(&path, "tag = '{{unknown}}'").unwrap();
     assert_eq!(
-        orchestrator
-            .input("rejected".into())
-            .await
-            .unwrap_err()
-            .code,
+        host.input("bad prompt".into()).await.unwrap_err().code,
         "invalid_prompt"
     );
-    assert_eq!(model.calls.lock().unwrap().len(), 6);
-    orchestrator.shutdown().await.unwrap();
+    host.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn tag_task_reads_only_the_ten_messages_before_its_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Arc::new(Model::default());
+    let host = orchestrator(dir.path(), model.clone()).await;
+    for n in 0..7 {
+        host.input(format!("input {n}")).await.unwrap();
+        until(|| model.calls.lock().unwrap().len() >= (n + 1) * 3).await;
+    }
+    let calls = model.calls.lock().unwrap().clone();
+    let target = &calls[18].messages;
+    assert_eq!(target.len(), 11);
+    assert!(
+        matches!(&target[0],ModelMessage::ExecutionContext(v) if v["history"]["User"]=="input 1")
+    );
+    assert!(
+        matches!(target.last(),Some(ModelMessage::ExecutionContext(v)) if v["target"]["User"]=="input 6")
+    );
+    host.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn failed_result_tag_task_preserves_inherited_retrievable_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Arc::new(Model::default());
+    model.script.lock().unwrap().extend([
+        answer(r#"{"tags":["sqlite"]}"#),
+        answer("saved answer"),
+        answer(r#"{"tags":[]}"#),
+    ]);
+    let host = orchestrator(dir.path(), model.clone()).await;
+    let mut events = host.subscribe();
+    host.input("save".into()).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while events.recv().await.unwrap()["kind"] != "maintenance_failed" {}
+    })
+    .await
+    .unwrap();
+    model
+        .script
+        .lock()
+        .unwrap()
+        .extend([answer(r#"{"tags":["sqlite"]}"#), answer("read answer")]);
+    host.input("read".into()).await.unwrap();
+    until(|| model.calls.lock().unwrap().len() >= 5).await;
+    assert!(
+        model.calls.lock().unwrap()[4]
+            .messages
+            .iter()
+            .any(|m| matches!(m,ModelMessage::Assistant(a) if a.text()=="saved answer"))
+    );
+    host.shutdown().await.unwrap();
 }

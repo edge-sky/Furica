@@ -1,29 +1,31 @@
 %% 范围：Orchestrator routing；只连接直接子模块。
 %% 上层：../flow.mmd
-%% 依据：furica-orchestrator/src/facade/application/routing/mod.rs; furica-orchestrator/src/facade/application/routing/router.rs; furica-orchestrator/src/facade/application/routing/tasks.rs; furica-orchestrator/src/facade/application/routing/events.rs; furica-orchestrator/src/facade/application/routing/output.rs; furica-orchestrator/src/facade/application/routing/tools.rs; furica-orchestrator/src/facade/application/routing/voice.rs
-%% 下钻：router.mmd; tasks.mmd; events.mmd; output.mmd; voice.mmd
+%% 依据：furica-orchestrator/src/facade/application/routing/mod.rs; furica-orchestrator/src/facade/application/routing/conversation.rs; furica-orchestrator/src/facade/application/routing/tasks.rs; furica-orchestrator/src/facade/application/routing/events.rs; furica-orchestrator/src/facade/application/routing/output.rs; furica-orchestrator/src/facade/application/routing/tools.rs; furica-orchestrator/src/facade/application/routing/voice.rs; furica-orchestrator/src/facade/application/routing/recognition.rs
+%% 下钻：conversation.mmd; tasks.mmd; events.mmd; output.mmd; voice.mmd
 flowchart LR
     caller["外部：应用入口与语音传输"]:::external
-    router["router<br/>Session 归属与主任务编排"]
+    conversation["conversation<br/>消息标签、队列与 main 编排"]
+    recognition["recognition<br/>转写任务与结果投递"]
     tasks["tasks<br/>上下文、任务关联与回调"]
     events["events<br/>子任务创建与完成事件"]
     tools["tools<br/>Session / ACP、语音与子任务工具"]
     output["output<br/>主任务标志、输出有效性与打断"]
-    voice["voice<br/>语音识别与合成编排"]
+    voice["voice<br/>语音通道装配与采集"]
     executor["外部：Executor 任务边界"]:::external
-    caller -->|"文字输入"| router
+    caller -->|"文字输入"| conversation
     caller <-->|"音频与反馈"| voice
     caller <-->|"打断与输出状态"| output
-    router <-->|"提交请求与结果"| tasks
-    router <-->|"主任务占用与输出"| output
+    conversation <-->|"提交请求与结果"| tasks
+    conversation <-->|"主任务占用与输出"| output
     tasks <-->|"任务工具能力"| tools
     tasks <-->|"有效输出与进度"| output
     tools -->|"创建子任务"| events
-    tools -->|"合成语音"| voice
-    events <-->|"子任务与判断任务"| tasks
-    events -->|"事件判断后的响应"| router
-    voice <-->|"识别与合成任务"| tasks
-    voice -->|"有效转写输入"| router
+    tools -->|"合成语音"| tasks
+    events <-->|"子任务"| tasks
+    events -->|"完成事件作为新输入"| conversation
+    voice -->|"投递完整语音段"| recognition
+    recognition <-->|"转写请求与任务结果"| tasks
+    recognition -->|"投递至已绑定的转写处理入口"| conversation
     voice -->|"起声打断与音频交付"| output
     tasks <-->|"任务、控制、反馈与回调"| executor
     classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;

@@ -1,0 +1,9 @@
+%% 范围：进程内 Router 的单次投递契约。
+%% 上层：flow.mmd
+%% 依据：furica-orchestrator/src/router.rs; furica-shell/src-tauri/src/application/lifecycle.rs; furica-shell/src-tauri/src/application/voice.rs
+flowchart LR
+    caller["外部：装配层或业务处理方"]:::external -->|"指定目标和输入对象"| deliver["deliver<br/>按值调用一次"]
+    deliver -->|"移交值或流读取端"| target["外部：目标入口"]:::external
+    target -->|"入口的原始返回值"| deliver
+    deliver -->|"同步结果或原始 Future"| caller
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;

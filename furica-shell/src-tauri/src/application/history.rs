@@ -7,11 +7,11 @@ pub(super) async fn page(
     resource: &str,
     args: &Value,
 ) -> Result<Value, String> {
-    let owner = if resource == "sessions" {
-        None
-    } else {
-        Some(id(args, "session_id")?)
-    };
+    let owner = args
+        .get("session_id")
+        .filter(|v| !v.is_null())
+        .map(|_| id(args, "session_id"))
+        .transpose()?;
     let (offset, limit) = pagination(args)?;
     let mut page = orchestrator
         .page(owner, resource.into(), offset, limit)

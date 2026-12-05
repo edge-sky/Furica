@@ -19,6 +19,8 @@ pub struct OrchestratorConfig {
     pub models: ModelsConfig,
     pub speech: Option<SpeechConfig>,
     pub acp: Option<AcpConfig>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acp_fallbacks: Vec<AcpConfig>,
     #[serde(default)]
     pub limits: RuntimeLimits,
 }

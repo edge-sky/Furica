@@ -1,7 +1,7 @@
 use crate::{Error, Result};
 use rusqlite::Connection;
 
-pub(super) const VERSION: u32 = 6;
+pub(super) const VERSION: u32 = 7;
 
 pub(super) fn migrate_v5(db: &Connection) -> Result<()> {
     db.execute_batch(
@@ -95,11 +95,18 @@ pub(super) fn create_tables(db: &Connection) -> Result<()> {
             resource_id TEXT,
             CHECK((provider='aliyun' AND resource_id IS NULL)
                 OR (provider='volcengine' AND resource_id IS NOT NULL))
-        ) STRICT;
-        CREATE TABLE configuration_acp(
-            id INTEGER PRIMARY KEY CHECK(id=1),
+        ) STRICT;",
+    )
+    .map_err(|_| Error::storage())?;
+    create_acp_tables(db)
+}
+
+fn create_acp_tables(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE configuration_acp(
+            id INTEGER PRIMARY KEY CHECK(id>=1),
             command TEXT NOT NULL,
-            agent_id TEXT NOT NULL,
+            agent_id TEXT NOT NULL UNIQUE,
             auth_method TEXT,
             handshake_timeout_ms INTEGER NOT NULL DEFAULT 15000,
             run_timeout_ms INTEGER NOT NULL DEFAULT 600000,
@@ -107,9 +114,10 @@ pub(super) fn create_tables(db: &Connection) -> Result<()> {
             idle_timeout_ms INTEGER NOT NULL DEFAULT 1800000
         ) STRICT;
         CREATE TABLE configuration_acp_args(
-            position INTEGER PRIMARY KEY CHECK(position>=0),
+            position INTEGER NOT NULL CHECK(position>=0),
             argument TEXT NOT NULL,
-            acp_id INTEGER NOT NULL DEFAULT 1 CHECK(acp_id=1) REFERENCES configuration_acp(id)
+            acp_id INTEGER NOT NULL DEFAULT 1 REFERENCES configuration_acp(id),
+            PRIMARY KEY(acp_id,position)
         ) STRICT;",
     )
     .map_err(|_| Error::storage())
@@ -128,4 +136,17 @@ pub(super) fn clear(db: &Connection) -> Result<()> {
         DELETE FROM host_configuration;",
     )
     .map_err(|_| Error::storage())
+}
+
+pub(super) fn migrate_v6(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "ALTER TABLE configuration_acp_args RENAME TO old_acp_args;
+        ALTER TABLE configuration_acp RENAME TO old_acp;",
+    )
+    .map_err(|_| Error::storage())?;
+    create_acp_tables(db)?;
+    db.execute_batch("INSERT INTO configuration_acp SELECT * FROM old_acp;
+        INSERT INTO configuration_acp_args(position,argument,acp_id) SELECT position,argument,acp_id FROM old_acp_args;
+        DROP TABLE old_acp_args;
+        DROP TABLE old_acp;").map_err(|_| Error::storage())
 }

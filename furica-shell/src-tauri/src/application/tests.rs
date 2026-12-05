@@ -192,7 +192,16 @@ async fn ipc_validates_task_identity_and_pagination_and_uses_unbound_input() {
             .unwrap()
             .starts_with("model_unavailable:")
     );
-    assert!(state.dispatch("messages", json!({})).await.is_err());
+    assert_eq!(
+        state.dispatch("messages", json!({})).await.unwrap()["items"],
+        json!([])
+    );
+    assert!(
+        state
+            .dispatch("messages", json!({"session_id":"invalid"}))
+            .await
+            .is_err()
+    );
     assert_eq!(
         state.dispatch("sessions", json!({})).await.unwrap()["total"],
         0

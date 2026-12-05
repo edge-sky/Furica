@@ -64,28 +64,9 @@ impl TextModel for Model {
                 })
             })
             .unwrap_or("");
-        let events = if instruction.starts_with("Decide which candidate")
-            && !["session_id", "new", "clarify"]
-                .iter()
-                .any(|key| next_text.contains(key))
+        let events = if instruction.starts_with("Assign topic tags") && !next_text.starts_with("{")
         {
-            let owner = request.messages.iter().find_map(|message| match message {
-                furica_executor::text_model::ModelMessage::ExecutionContext(v) => v["candidates"]
-                    .as_array()
-                    .and_then(|c| c.first())
-                    .and_then(|c| c["id"].as_str())
-                    .map(str::to_owned),
-                _ => None,
-            });
-            answer(
-                &owner
-                    .map(|id| json!({"session_id":id}).to_string())
-                    .unwrap_or_else(|| "{\"new\":true}".into()),
-            )
-        } else if instruction.starts_with("Decide whether the session")
-            && !next_text.contains("update")
-        {
-            answer("{\"update\":false}")
+            answer(r#"{"tags":["fixture"]}"#)
         } else {
             script.pop_front().unwrap_or_else(|| answer("done"))
         };
@@ -175,11 +156,17 @@ impl Executor for Execution {
         .context(session.session_id)
         .unwrap();
         self.saved_prepared.store(
-            saved.runs.iter().any(|r| r.state == RunState::Prepared),
+            // Queued can already be committed by the delivery worker before this future is polled.
+            saved.runs.iter().any(|run| {
+                run.acp_session_id == session.id
+                    && matches!(run.state, RunState::Prepared | RunState::Queued)
+                    && saved.messages.iter().any(|m| m.id == run.input_message_id)
+            }),
             Ordering::Release,
         );
         events
             .send(ExecutionEvent::Opened {
+                agent_id: session.agent_id.clone(),
                 remote_session_id: "remote-test".into(),
             })
             .await
@@ -301,27 +288,8 @@ pub fn seed_session(dir: &Path) -> furica_executor::sessions::Session {
 // Protocol fixtures reply to routing/maintenance requests without consuming business scripts.
 pub fn internal_answer(request: &serde_json::Value) -> Option<String> {
     let instructions = request["messages"].as_array()?.first()?["content"].as_str()?;
-    if instructions.starts_with("Decide which candidate") {
-        let owner = request["messages"]
-            .as_array()?
-            .iter()
-            .filter_map(|m| m["content"].as_str())
-            .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
-            .find_map(|v| {
-                v["task_context"]["candidates"]
-                    .as_array()
-                    .and_then(|c| c.last())
-                    .and_then(|c| c["id"].as_str())
-                    .map(str::to_owned)
-            });
-        return Some(
-            owner
-                .map(|id| json!({"session_id":id}).to_string())
-                .unwrap_or_else(|| "{\"new\":true}".into()),
-        );
-    }
-    if instructions.starts_with("Decide whether the session") {
-        return Some("{\"update\":false}".into());
+    if instructions.starts_with("Assign topic tags") {
+        return Some(json!({"tags":["fixture"]}).to_string());
     }
     None
 }

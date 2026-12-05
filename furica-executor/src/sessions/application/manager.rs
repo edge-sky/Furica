@@ -15,7 +15,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::super::domain::{
-    Message, MessageContent, MessageRole, MessageSource, MessageState, Session, SessionState,
+    Message, MessageCategory, MessageContent, MessageRole, MessageSource, MessageState, Session,
+    SessionState,
 };
 use super::super::{
     domain::{
@@ -224,6 +225,14 @@ impl SessionManager {
     ) -> Result<Message> {
         self.0.data.append_model(id, source, message, state)
     }
+    pub fn annotate_message(
+        &self,
+        id: Uuid,
+        category: MessageCategory,
+        tags: std::collections::BTreeSet<String>,
+    ) -> Result<()> {
+        self.0.data.annotate_message(id, category, tags)
+    }
     pub fn subscribe(&self) -> broadcast::Receiver<SessionEvent> {
         self.0.events.subscribe()
     }
@@ -299,7 +308,7 @@ impl SessionManager {
             let bound = self.0.data.get_session(run.acp_session_id)?;
             if run.session_id != session_id
                 || self.0.data.prompt(run.id)? != prompt
-                || bound.agent_id != agent_id
+                || (bound.agent_id != agent_id && !agent.executor.has_fallback(&bound.agent_id))
                 || bound.workspace != workspace.path
             {
                 return Err(Error::State(
@@ -831,8 +840,12 @@ impl SessionManager {
                 })?;
                 self.emit(SessionEvent::AcpSessionChanged(record));
             }
-            ExecutionEvent::Opened { remote_session_id } => {
+            ExecutionEvent::Opened {
+                remote_session_id,
+                agent_id,
+            } => {
                 let record = self.0.data.update_session(acp_session_id, |s| {
+                    s.agent_id = agent_id;
                     s.opened(remote_session_id);
                 })?;
                 self.emit(SessionEvent::AcpSessionChanged(record));

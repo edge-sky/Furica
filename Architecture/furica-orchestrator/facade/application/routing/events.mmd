@@ -6,19 +6,12 @@ config:
 %% 上层：flow.mmd
 %% 依据：furica-orchestrator/src/facade/application/routing/events.rs; furica-orchestrator/src/facade/application/routing/tools.rs
 flowchart TD
-    create["接收内置 create_subtask 调用"] --> context["继承当前 Session 完整上下文与 ACP 能力<br/>排除未完成工具交换；不递归创建子任务"]
+    create["接收内置 create_subtask 调用"] --> context["继承父任务实际使用的上下文与 ACP 能力<br/>排除未完成工具交换；不递归创建子任务"]
     context --> submit["按 reply 用途提交后台任务<br/>不直接显示或播放"]
     submit --> tasks["外部：任务协调"]:::external
     submit --> id["立即返回后台任务 ID"]
     tasks --> terminal["子任务完成、失败或取消"]
     terminal --> event["形成现有结构化事件<br/>父子任务 ID、Session、终态、公开结果与错误"]
-    event --> persist["先作为 ExecutionContext 保存完成信息"]
-    persist <-->|"保存与确认"| store["外部：记录交付与存储"]:::external
-    persist --> judge["按 route 模型用途提交 event 判断请求"]
-    judge --> tasks
-    tasks --> action{"判断忽略、Steering 或回复"}
-    action -->|"ignore"| done["结束处理"]
-    action -->|"steer / reply 且指令有效"| respond["进入主任务串行接入<br/>运行中补充上下文，否则新建主任务"]
-    respond --> router["外部：主任务路由边界"]:::external
-    action -->|"结果无效"| error["返回事件路由错误"]
+    event --> input["作为结构化事件投递到统一消息入口"]
+    input --> conversation["外部：分类、打标签与 main 调度"]:::external
     classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;

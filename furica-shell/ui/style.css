@@ -40,17 +40,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .primary:hover { background: var(--text); opacity: .86; }
 .primary:disabled { background: var(--raised); color: var(--muted); border-color: var(--border); opacity: 1; }
 #error { margin: 0 var(--pad) 12px; padding: 12px 16px; background: var(--error-ground); color: var(--negative); border-radius: var(--radius); overflow-wrap: anywhere; max-height: 20vh; overflow: auto; flex: none; }
-/* At 1440: 2 × 24px outer gutters + 1392px canvas. With history: 256 + 1136 = 1392.
-   History and composer share one centred 840px measure within the canvas. */
 #workspace { display: flex; flex: 1; min-height: 0; position: relative; margin: 0 var(--pad); }
-#history-sidebar { width: 256px; flex: none; display: flex; flex-direction: column; padding: 20px 20px 20px 0; }
-.sidebar-heading { justify-content: space-between; }
-.sidebar-heading h2 { font-size: 14px; }
-.sidebar-note { font-size: 12px; color: var(--muted); margin: 0 0 24px; }
-#sessions { min-height: 0; overflow: auto; flex: 1; }
-#sessions:empty::after { content: "还没有话题历史"; color: var(--muted); font-size: 14px; }
-#sessions button { display: block; width: 100%; text-align: left; padding: 12px; margin-bottom: 4px; background: transparent; border-color: transparent; overflow-wrap: anywhere; }
-#sessions button:hover, #sessions button[aria-current="true"] { background: var(--active); }
 #conversation { background: var(--surface); border: 1px solid var(--border); border-bottom: 0; border-radius: 12px 12px 0 0; display: flex; flex: 1; flex-direction: column; min-width: 0; padding: 24px clamp(20px, 4vw, 56px) 16px; }
 .conversation-heading { width: 100%; justify-content: space-between; align-items: flex-start; margin-bottom: 24px; flex: none; }
 .conversation-heading > div { min-width: 0; }
@@ -166,6 +156,24 @@ body[data-voice="true"] .voice-switch { background: var(--raised); }
 .model-row { display: flex; flex-wrap: wrap; gap: 16px; align-items: end; padding: 20px 0; border-bottom: 1px solid var(--border); }
 .model-row label { flex: 1; min-width: 150px; }
 #configuration fieldset > .toolbar { margin-top: 20px; flex-wrap: wrap; }
+#configuration .acp-heading { margin: 28px 0 12px; }
+.acp-heading h4 { margin: 0; }
+#acp-agents { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 10px; }
+.acp-card { display: flex; flex-direction: column; justify-content: space-between; gap: 12px; padding: 14px 16px; min-width: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.acp-card[data-default="true"] { border-color: var(--primary); }
+.acp-card strong { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.acp-card .acp-actions { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; min-height: 24px; }
+.acp-status { font-size: 12px; color: var(--muted); }
+#configuration .acp-enable { display: inline-flex; flex-direction: row; align-items: center; gap: 7px; min-height: 32px; cursor: pointer; }
+#configuration .acp-enable input { appearance: none; position: relative; flex: none; width: 32px; height: 18px; align-self: center; margin: 0; padding: 0; border: 1px solid var(--muted); border-radius: 12px; background: var(--surface); cursor: pointer; }
+.acp-enable input::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--muted); }
+#configuration .acp-enable input:checked { background: var(--primary); border-color: var(--primary); }
+.acp-enable input:checked::after { transform: translateX(14px); background: var(--on-primary); }
+@media (prefers-reduced-motion: no-preference) {
+  .acp-enable input::after { transition: transform .15s ease, background-color .15s; }
+}
+.acp-default { min-height: 32px; margin-left: auto; padding: 4px 12px; border-radius: 4px; }
+.acp-default[aria-pressed="true"] { color: var(--on-primary); background: var(--primary); border-color: var(--primary); }
 #speech-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 #configuration #speech-settings .config-grid { grid-template-columns: 1fr; margin-top: 20px; }
 #speech-settings .vad-settings { grid-column: 1 / -1; }
@@ -177,13 +185,9 @@ body[data-voice="true"] .voice-switch { background: var(--raised); }
 #active-config { font-size: 12px; padding: 16px; background: var(--ground); }
 .settings-footer { padding: 16px clamp(20px, 4vw, 56px); border-top: 1px solid var(--border); justify-content: space-between; flex-wrap: wrap; flex: none; }
 #config-feedback { font-size: 12px; color: var(--muted); }
-#history-scrim { display: none; }
-#workspace[data-view="settings"] #history-sidebar, #workspace[data-view="settings"] #history-scrim { display: none; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 [hidden] { display: none !important; }
 @media (max-width: 1100px) {
-  #history-sidebar { position: absolute; z-index: 25; left: 0; top: 0; bottom: 0; background: var(--ground); width: 280px; padding: 20px; border-right: 1px solid var(--border); }
-  #history-scrim { display: block; position: absolute; inset: 0; z-index: 20; border: 0; background: #00000030; border-radius: 12px; }
   #configuration { grid-template-columns: 180px minmax(0, 1fr); }
   #speech-settings { grid-template-columns: 1fr; }
   #runtime-paths { grid-template-columns: 1fr; }
@@ -215,7 +219,6 @@ body[data-voice="true"] .voice-switch { background: var(--raised); }
   .composer-surface { padding: 12px; gap: 8px; grid-template-columns: minmax(0, 1fr) 44px; }
   #reply-model { height: 44px; max-width: 218px; font-size: 12px; }
   .send-button { height: 44px; }
-  #history-sidebar { width: min(320px, 90vw); }
   #configuration { display: flex; flex-direction: column; }
   .settings-nav { flex: none; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: center; gap: 0; padding: 0 16px 12px; }
   .settings-nav button { grid-column: span 2; justify-self: start; }

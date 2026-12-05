@@ -1,6 +1,8 @@
 //! SQLite persistence for orchestrator configuration and session messages.
 mod configuration;
+mod memory;
 mod sessions;
+pub(crate) use memory::MAIN;
 
 pub use configuration::ConfigStore;
 pub use sessions::SessionStore;

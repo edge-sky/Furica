@@ -2,21 +2,23 @@ import { call } from "../infrastructure/orchestrator.js";
 import { $ } from "../infrastructure/dom.js";
 
 let offset = 0, hasNext = false, taskId = null, detail = null, version = 0, snapshot = "";
-let act;
+let act, taskPurpose;
 const pageSize = 50;
 const states = { Running: "执行中", Completed: "已完成", Cancelled: "已取消", Failed: "失败" };
-const purposes = { reply: "回复", clarify: "澄清", speech: "语音合成", recognition: "语音识别", route: "输入归属", summary: "临时总结", description: "描述维护", description_judgment: "描述判断", subtask: "后台子任务", event: "事件判断" };
+const purposes = { tag: "消息标签", reply: "回复", clarify: "澄清", speech: "语音合成", recognition: "语音识别", route: "输入归属", summary: "临时总结", description: "描述维护", description_judgment: "描述判断", subtask: "后台子任务", event: "事件判断" };
 
 export function taskControls(busy, ready) {
   $("tasks-prev").disabled = busy || offset === 0;
   $("tasks-next").disabled = busy || !hasNext;
   const running = detail?.state === "Running";
   $("task-cancel").disabled = busy || !ready || !running;
-  $("task-steer").disabled = busy || !ready || !running || !$("steering-input").value.trim();
-  $("steering-input").disabled = busy || !ready || !running;
+  const steerable = running && taskPurpose !== "tag";
+  $("task-steer").disabled = busy || !ready || !steerable || !$("steering-input").value.trim();
+  $("steering-input").disabled = busy || !ready || !steerable;
 }
 
-function openTask(id) {
+function openTask(id, purpose) {
+  taskPurpose = purpose;
   ++version; taskId = id; detail = null;
   $("task-detail").hidden = true;
   $("steering-input").value = "";
@@ -38,7 +40,7 @@ export function initTasks(action) {
     return act(async () => {
       await call("task_steering", { task_id: taskId, text: $("steering-input").value });
       $("steering-input").value = "";
-      $("task-feedback").textContent = "补充指令已提交，将在当前模型调用及工具交换结束后使用。";
+      $("task-feedback").textContent = "补充指令已提交。";
     });
   };
 }
@@ -61,9 +63,8 @@ export async function refreshTasks() {
     for (const task of items) {
       const button = document.createElement("button");
       button.textContent = `${purposes[task.purpose] || task.purpose} · ${states[task.state] || task.state}\n${task.task_id}`;
-      button.title = task.session_id ? `话题 ${task.session_id}` : "内部任务";
       button.setAttribute("aria-current", String(task.task_id === selected));
-      button.onclick = () => act(() => openTask(task.task_id));
+      button.onclick = () => act(() => openTask(task.task_id, task.purpose));
       $("tasks-list").append(button);
     }
   }

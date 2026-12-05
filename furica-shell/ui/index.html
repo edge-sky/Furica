@@ -8,7 +8,6 @@
 <body>
   <header class="app-header">
     <div class="brand-group">
-      <button id="history-toggle" class="icon-button" type="button" aria-label="展开话题历史" aria-controls="history-sidebar" aria-expanded="false" title="话题历史"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>
       <a class="brand" href="#" id="home" aria-label="Furica 对话"><svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19V9a4 4 0 0 1 4-4h10M5 12h11M12 12v7"/></svg><h1>Furica</h1></a>
       <span id="health" role="status">正在启动…</span>
     </div>
@@ -18,13 +17,7 @@
     </div>
   </header>
   <div id="error" role="alert" hidden></div>
-  <main id="workspace" data-view="conversation" data-history="false">
-    <button id="history-scrim" type="button" aria-label="收起话题历史" hidden></button>
-    <aside id="history-sidebar" hidden aria-label="话题历史">
-      <div class="sidebar-heading"><h2>话题历史</h2><button id="history-close" class="icon-button" type="button" aria-label="收起话题历史"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg></button></div>
-      <p class="sidebar-note">回看之前的对话</p><div id="sessions"></div>
-      <div class="pager"><button id="sessions-prev">上一页</button><span id="sessions-page"></span><button id="sessions-next">下一页</button></div>
-    </aside>
+  <main id="workspace" data-view="conversation">
     <section id="conversation" aria-label="对话">
       <div class="conversation-heading">
         <div><h2 id="title">对话</h2><p id="resource-description">输入消息，Furica 自动组织上下文</p></div>
@@ -54,7 +47,7 @@
           <section id="settings-providers" class="settings-section"><div class="section-heading"><div><h3>文本供应商</h3><p>管理接入地址、API Key 与可用模型。</p></div><div class="provider-add-controls"><label for="provider-preset">供应商预设<select id="provider-preset"></select></label><button id="provider-add" type="button">添加供应商</button></div></div><div id="model-providers"></div><p id="providers-feedback" class="field-feedback" aria-live="polite" hidden></p></section>
           <section id="settings-models" class="settings-section"><h3>模型选择</h3><p>默认模型用于未单独指定的用途；切换只影响新任务。</p><div id="model-selections" class="config-grid"></div></section>
           <section id="settings-speech" class="settings-section"><h3>语音能力</h3><p>语音识别与合成独立配置，语音活动检测使用内置 Silero。</p><div id="speech-settings"></div></section>
-          <section id="settings-runtime" class="settings-section"><h3>运行配置</h3><p>保存运行配置或重新加载可能中断当前任务。</p><div id="runtime-paths" class="config-grid"></div><details id="config-details"><summary>Agent 参数与运行限制</summary><label for="config">Orchestrator 配置（JSON）</label><textarea id="config" spellcheck="false" aria-describedby="config-json-feedback"></textarea><p id="config-json-feedback" class="field-feedback" aria-live="polite" hidden></p></details><button id="config-active" type="button">查看生效配置</button><pre id="active-config" hidden></pre></section>
+          <section id="settings-runtime" class="settings-section"><h3>运行配置</h3><p>保存运行配置或重新加载可能中断当前任务。</p><div id="runtime-paths" class="config-grid"></div><div class="section-heading acp-heading"><h4>ACP Agent</h4><button id="acp-connect" type="button" aria-expanded="false" aria-controls="acp-manual">+连接 Agent</button></div><div id="acp-agents" aria-label="ACP Agent 列表"></div><div id="acp-manual" hidden></div><details id="config-details"><summary>运行限制</summary><label for="config">Orchestrator 配置（JSON）</label><textarea id="config" spellcheck="false" aria-describedby="config-json-feedback"></textarea><p id="config-json-feedback" class="field-feedback" aria-live="polite" hidden></p></details><button id="config-active" type="button">查看生效配置</button><pre id="active-config" hidden></pre></section>
         </div>
         <div class="settings-footer"><p id="config-feedback" role="status"></p><div class="toolbar"><button id="config-reload" type="button">重新加载</button><button id="config-save" class="primary" type="button">保存并应用</button></div></div>
       </div>

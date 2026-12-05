@@ -2,6 +2,7 @@
 use super::*;
 use furica_executor::{
     sessions::{MessageSource, MessageState},
+    tasks::{TaskEvent, TaskResult},
     text_model::ModelMessage,
 };
 use std::sync::{OnceLock, atomic::AtomicU64};
@@ -11,7 +12,8 @@ pub(in crate::facade::application) struct AnswerOutput {
     pub owner: Uuid,
     pub generation: AtomicU64,
     pub interrupted: AtomicBool,
-    pub steered: Mutex<VecDeque<String>>,
+    pub tags: std::collections::BTreeSet<String>,
+    pub result_message: OnceLock<Uuid>,
 }
 
 pub(in crate::facade::application) struct SpeechDelivery {
@@ -26,25 +28,124 @@ pub(in crate::facade::application) struct SpeechDelivery {
     pub recorded_ms: Option<u32>,
 }
 
-impl Orchestrator {
-    pub(in crate::facade::application) fn primary_task(&self) -> Result<Option<Arc<AnswerOutput>>> {
-        let mut primary = self.routing.primary.lock().map_err(|_| Error::conflict())?;
-        let running = primary
-            .as_ref()
-            .and_then(|answer| answer.task_id.get())
-            .is_some_and(|id| {
-                self.routing
-                    .scheduler
-                    .query(*id)
-                    .is_ok_and(|s| !s.state.is_terminal())
-            });
-        if !running {
-            *primary = None;
+/// Bound to one task at submission. The Shell drains its claimed streams independently.
+pub(super) struct TaskOutput {
+    pub(super) answer: Option<Arc<AnswerOutput>>,
+    speech: Option<(String, u64)>,
+    speech_guard: Mutex<Option<tokio::sync::OwnedMutexGuard<()>>>,
+}
+
+impl TaskOutput {
+    pub(super) fn new(answer: Option<Arc<AnswerOutput>>, speech: Option<(String, u64)>) -> Self {
+        Self {
+            answer,
+            speech,
+            speech_guard: Mutex::new(None),
         }
-        Ok(primary.clone())
     }
 
-    pub(super) async fn new_answer(&self, owner: Uuid) -> Result<Arc<AnswerOutput>> {
+    pub(super) async fn receive(
+        &self,
+        orchestrator: &Orchestrator,
+        id: Uuid,
+        event: TaskEvent,
+    ) -> furica_executor::Result<()> {
+        let failure = |e: Error| furica_executor::Error::State(e.to_string());
+        match event {
+            TaskEvent::State(furica_executor::tasks::TaskState::Running) if self.speech.is_some() => {
+                let serial = orchestrator.routing.output_serial.lock().await;
+                let (text, generation) = self.speech.as_ref().unwrap();
+                let answer = self.answer.as_ref().unwrap();
+                let stopped = answer.interrupted.load(Ordering::Acquire)
+                    || answer.generation.load(Ordering::Acquire) != *generation;
+                {
+                    let mut speeches = orchestrator.routing.speeches.lock().map_err(|_| furica_executor::Error::Closed)?;
+                    if speeches.len() >= orchestrator.config().limits.channel_capacity {
+                        let old = speeches.iter().find(|(_, s)| s.terminal && s.recorded_ms.is_some()).map(|(id, _)| *id);
+                        if let Some(old) = old { speeches.remove(&old); }
+                    }
+                    speeches.insert(id, SpeechDelivery {
+                        answer: answer.clone(), generation: *generation, text: text.clone(),
+                        generated_samples: 0, sample_rate: 16000, played_ms: 0,
+                        stopped, terminal: false, recorded_ms: None,
+                    });
+                }
+                if stopped {
+                    orchestrator.routing.scheduler.interrupt_speech(id)?;
+                    orchestrator.save_unheard().await.map_err(failure)?;
+                } else {
+                    drop(serial);
+                    let guard = orchestrator.routing.speech.clone().lock_owned().await;
+                    *self.speech_guard.lock().await = Some(guard);
+                    if !answer.interrupted.load(Ordering::Acquire)
+                        && answer.generation.load(Ordering::Acquire) == *generation {
+                        orchestrator.routing.playback.send_modify(|state| state.active = true);
+                    }
+                }
+            }
+            TaskEvent::Audio(audio) => {
+                orchestrator.accept_audio(id, audio).await?;
+            }
+            TaskEvent::SteeringApplied => {
+                if let Some(answer) = &self.answer {
+                    orchestrator.resume_answer(answer).await.map_err(failure)?;
+                }
+            }
+            TaskEvent::Model(furica_executor::text_model::ModelEvent::TextDelta { text, .. }) => {
+                if let Some(output) = &self.answer && self.speech.is_none() {
+                    orchestrator.accept_text_delta(id, output, text).await;
+                }
+            }
+            TaskEvent::Result(TaskResult::Model(response)) => {
+                if let Some(output) = &self.answer {
+                    orchestrator.accept_final_text(id, output, response).await;
+                }
+            }
+            TaskEvent::State(state) => {
+                if let Some((_, generation)) = &self.speech && state.is_terminal() {
+                    {
+                        let mut speeches = orchestrator.routing.speeches.lock().map_err(|_| furica_executor::Error::Closed)?;
+                        if let Some(speech) = speeches.get_mut(&id) { speech.terminal = true; }
+                        if speeches.get(&id).is_some_and(|s| !s.stopped) { speeches.remove(&id); }
+                    }
+                    let guard = self.speech_guard.lock().await.take();
+                    if guard.is_some() {
+                        orchestrator.routing.playback.send_modify(|state| {
+                            if state.generation == *generation { state.active = false; }
+                        });
+                    }
+                    drop(guard);
+                }
+                orchestrator.emit(json!({"kind":"task_state","task_id":id,"state":format!("{state:?}")}));
+            }
+            TaskEvent::Error(_) => orchestrator.emit(json!({"kind":"error","task_id":id,"code":"task_failed","message":"task execution failed"})),
+            _ => (),
+        }
+        Ok(())
+    }
+}
+
+impl Orchestrator {
+    pub(in crate::facade::application) fn primary_task(&self) -> Result<Option<Arc<AnswerOutput>>> {
+        let primary = self.routing.primary.lock().map_err(|_| Error::conflict())?;
+        Ok(primary
+            .as_ref()
+            .filter(|answer| {
+                answer.task_id.get().is_some_and(|id| {
+                    self.routing
+                        .scheduler
+                        .query(*id)
+                        .is_ok_and(|s| !s.state.is_terminal())
+                })
+            })
+            .cloned())
+    }
+
+    pub(super) async fn new_answer(
+        &self,
+        owner: Uuid,
+        tags: std::collections::BTreeSet<String>,
+    ) -> Result<Arc<AnswerOutput>> {
         let _serial = self.routing.output_serial.lock().await;
         self.interrupt_output_locked().await?;
         let generation = self.advance_output()?;
@@ -53,7 +154,8 @@ impl Orchestrator {
             owner,
             generation: AtomicU64::new(generation),
             interrupted: AtomicBool::new(false),
-            steered: Mutex::new(VecDeque::new()),
+            tags,
+            result_message: OnceLock::new(),
         });
         *self.routing.output.lock().map_err(|_| Error::conflict())? = Some(answer.clone());
         Ok(answer)
@@ -225,5 +327,77 @@ impl Orchestrator {
             self.save_unheard().await?;
         }
         Ok(Some(!stopped))
+    }
+}
+
+impl Orchestrator {
+    async fn accept_text_delta(&self, id: Uuid, output: &AnswerOutput, text: String) {
+        let _serial = self.routing.output_serial.lock().await;
+        if !output.interrupted.load(Ordering::Acquire) {
+            self.emit(json!({"kind":"transcript","task_id":id,"generation":output.generation.load(Ordering::Acquire),"user":false,"text":text,"final_chunk":false}));
+        }
+    }
+
+    async fn accept_final_text(
+        &self,
+        id: Uuid,
+        output: &AnswerOutput,
+        response: furica_executor::text_model::ModelResponse,
+    ) {
+        let _serial = self.routing.output_serial.lock().await;
+        if !output.interrupted.load(Ordering::Acquire) {
+            self.emit(json!({"kind":"transcript","task_id":id,"generation":output.generation.load(Ordering::Acquire),"user":false,"text":response.message.text(),"snapshot":true,"final_chunk":response.finish_reason != furica_executor::text_model::FinishReason::Truncated}));
+        }
+    }
+
+    async fn accept_audio(
+        &self,
+        id: Uuid,
+        audio: furica_executor::tts::SynthesizedAudio,
+    ) -> furica_executor::Result<()> {
+        let chunks = {
+            let mut speeches = self
+                .routing
+                .speeches
+                .lock()
+                .map_err(|_| furica_executor::Error::Closed)?;
+            let speech = speeches
+                .get_mut(&id)
+                .ok_or(furica_executor::Error::Closed)?;
+            if speech.stopped {
+                return Ok(());
+            }
+            let mut chunks = Vec::new();
+            for samples in audio.samples.chunks(3200) {
+                speech.generated_samples += samples.len() as u64;
+                speech.sample_rate = audio.sample_rate;
+                chunks.push(PlaybackChunk {
+                    generation: speech.generation,
+                    position: furica_executor::playback::PlaybackPosition {
+                        item_id: id.to_string(),
+                        content_index: 0,
+                        played_ms: (speech.generated_samples * 1000 / u64::from(audio.sample_rate))
+                            as u32,
+                    },
+                    sample_rate: audio.sample_rate,
+                    samples: samples.to_vec(),
+                });
+            }
+            chunks
+        };
+        let (queue, cancel) = self
+            .delivery
+            .lock()
+            .map_err(|_| furica_executor::Error::Closed)?
+            .as_ref()
+            .map(|(_, queue, cancel)| (queue.clone(), cancel.clone()))
+            .ok_or(furica_executor::Error::Closed)?;
+        for chunk in chunks {
+            tokio::select! { biased;
+                _ = cancel.cancelled() => return Err(furica_executor::Error::Cancelled),
+                result = queue.send(chunk) => result?,
+            }
+        }
+        Ok(())
     }
 }

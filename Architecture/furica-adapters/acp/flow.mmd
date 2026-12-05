@@ -9,6 +9,9 @@ flowchart LR
     agent["外部：ACP Agent"]:::external
     caller <-->|"执行、问题答案与终态"| session
     session <-->|"取得或释放连接"| connection
+    selection["默认 Agent 无法连接时按配置顺序切换<br/>已开始的轮次断线后记录中断"]
+    connection --> selection
+    selection -->|"在软件工作区启动进程；session/new 使用相同目录"| agent
     connection <-->|"协议消息与问题答复"| agent
     connection -->|"原始进度与工具更新"| updates
     updates -->|"统一执行事件"| caller

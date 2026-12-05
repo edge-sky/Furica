@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 #[derive(Clone)]
 pub struct SessionStore {
-    path: PathBuf,
+    pub(super) path: PathBuf,
     max_context_bytes: u64,
 }
 
@@ -92,8 +92,24 @@ impl SessionStore {
     }
     /// Load just the selected conversation, never the whole orchestrator history.
     pub fn context(&self, id: Uuid) -> Result<SessionData> {
+        self.read_context(id, false)
+    }
+
+    pub(crate) fn runtime_context(&self, id: Uuid) -> Result<SessionData> {
+        self.read_context(id, id == super::MAIN)
+    }
+
+    fn read_context(&self, id: Uuid, operational: bool) -> Result<SessionData> {
         let mut db = super::connection(&self.path, false)?;
         let tx = db.transaction().map_err(|_| Error::storage())?;
+        let message_filter = if operational {
+            " AND (json_extract(document,'$.acp_session_id') IS NOT NULL
+                OR json_type(document,'$.content.ToolResult') IS NOT NULL
+                OR json_extract(document,'$.state')='Streaming'
+                OR sequence=(SELECT max(sequence) FROM messages WHERE session_id=?1))"
+        } else {
+            ""
+        };
         let session = read_session(&tx, id)?;
         let mut bytes = serde_json::to_vec(&session)
             .map_err(|_| Error::storage())?
@@ -105,7 +121,12 @@ impl SessionStore {
             "tool_calls",
             "questions",
         ] {
-            let n: u64 = tx.query_row(&format!("SELECT coalesce(sum(length(CAST(document AS BLOB))),0) FROM {table} WHERE session_id=?1"), [id.to_string()], |r|r.get(0)).map_err(|_| Error::storage())?;
+            let filter = if table == "messages" {
+                message_filter
+            } else {
+                ""
+            };
+            let n: u64 = tx.query_row(&format!("SELECT coalesce(sum(length(CAST(document AS BLOB))),0) FROM {table} WHERE session_id=?1{filter}"), [id.to_string()], |r|r.get(0)).map_err(|_| Error::storage())?;
             bytes = bytes.checked_add(n).ok_or_else(Error::storage)?;
         }
         if bytes > self.max_context_bytes {
@@ -116,11 +137,11 @@ impl SessionStore {
         }
         let data = SessionData {
             sessions: vec![session],
-            messages: read_records(&tx, "messages", id)?,
-            acp_sessions: read_records(&tx, "acp_sessions", id)?,
-            runs: read_records(&tx, "runs", id)?,
-            tool_calls: read_records(&tx, "tool_calls", id)?,
-            questions: read_records(&tx, "questions", id)?,
+            messages: read_records(&tx, "messages", id, message_filter)?,
+            acp_sessions: read_records(&tx, "acp_sessions", id, "")?,
+            runs: read_records(&tx, "runs", id, "")?,
+            tool_calls: read_records(&tx, "tool_calls", id, "")?,
+            questions: read_records(&tx, "questions", id, "")?,
         };
         data.validate().map_err(|_| Error::storage())?;
         if data
@@ -181,7 +202,16 @@ impl SessionStore {
             .map_err(|_| Error::storage())?;
         let offset_sql = i64::try_from(offset).unwrap_or(i64::MAX);
         let limit_sql = i64::try_from(limit).map_err(|_| Error::config())?;
-        let mut stmt = tx.prepare(&format!("SELECT document FROM {table} WHERE {filter} ORDER BY sequence,rowid LIMIT ?2 OFFSET ?3")).map_err(|_| Error::storage())?;
+        let order = if owner.is_none() {
+            "rowid"
+        } else {
+            "sequence,rowid"
+        };
+        let mut stmt = tx
+            .prepare(&format!(
+                "SELECT document FROM {table} WHERE {filter} ORDER BY {order} LIMIT ?2 OFFSET ?3"
+            ))
+            .map_err(|_| Error::storage())?;
         let items: Vec<Value> = stmt
             .query_map(params![owner, limit_sql, offset_sql], |r| {
                 r.get::<_, String>(0)
@@ -217,10 +247,15 @@ fn read_session(db: &Connection, id: Uuid) -> Result<Session> {
     serde_json::from_str(&value.ok_or_else(|| Error::new("not_found", "session does not exist"))?)
         .map_err(|_| Error::storage())
 }
-fn read_records<T: DeserializeOwned>(db: &Connection, table: &str, id: Uuid) -> Result<Vec<T>> {
+fn read_records<T: DeserializeOwned>(
+    db: &Connection,
+    table: &str,
+    id: Uuid,
+    filter: &str,
+) -> Result<Vec<T>> {
     let mut stmt = db
         .prepare(&format!(
-            "SELECT document FROM {table} WHERE session_id=?1 ORDER BY sequence,rowid"
+            "SELECT document FROM {table} WHERE session_id=?1{filter} ORDER BY sequence,rowid"
         ))
         .map_err(|_| Error::storage())?;
     stmt.query_map([id.to_string()], |r| r.get::<_, String>(0))
@@ -249,7 +284,19 @@ fn write_event(db: &Connection, event: &SessionEvent) -> Result<()> {
     match event {
         SessionEvent::SessionChanged(v) => write_record(db, "sessions", v.id, v.id, 0, v),
         SessionEvent::MessageRecorded(v) => {
-            write_record(db, "messages", v.id, v.session_id, v.sequence, v)
+            write_record(db, "messages", v.id, v.session_id, v.sequence, v)?;
+            use furica_executor::sessions::MessageCategory;
+            if v.session_id == super::MAIN
+                && !v.tags.is_empty()
+                && matches!(
+                    v.category,
+                    MessageCategory::UserInput | MessageCategory::Event
+                )
+            {
+                // Commit admission with its tags. Re-delivery and runtime import keep the original queue state.
+                db.execute("INSERT INTO main_inputs(message_id,state) VALUES(?1,'waiting') ON CONFLICT(message_id) DO NOTHING", [v.id.to_string()]).map_err(|_| Error::storage())?;
+            }
+            Ok(())
         }
         SessionEvent::AcpSessionChanged(v) => {
             write_record(db, "acp_sessions", v.id, v.session_id, 0, v)

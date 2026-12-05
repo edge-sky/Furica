@@ -25,14 +25,18 @@ def reply(id, result):
     send({'id': id, 'result': result})
 
 
-record({'method': 'process/start'})
+record({'method': 'process/start', 'cwd': os.getcwd()})
 for line in sys.stdin:
     message = json.loads(line)
     record(message)
     method, id = message.get('method'), message.get('id')
     params = message.get('params', {})
     sid = params.get('sessionId')
-    if method == 'initialize':
+    if method == 'initialize' and mode == 'reject-init':
+        send({'id': id, 'error': {'code': -32603, 'message': 'agent rejected initialization'}})
+    elif method == 'session/new' and mode == 'reject-new':
+        send({'id': id, 'error': {'code': -32000, 'message': 'sign in required'}})
+    elif method == 'initialize':
         reply(id, {'protocolVersion': 1, 'agentCapabilities': {
             'sessionCapabilities': {} if mode == 'exclusive' else {'close': {}}
         }, 'authMethods': []})
@@ -41,6 +45,8 @@ for line in sys.stdin:
         sid = f'{os.getpid()}-{next_session}'
         sessions[sid] = params['cwd']
         reply(id, {'sessionId': sid})
+    elif method == 'session/prompt' and mode == 'reject-prompt':
+        send({'id': id, 'error': {'code': -32603, 'message': 'agent task failed'}})
     elif method == 'session/prompt':
         assert sid in sessions
         text = params['prompt'][0]['text']

@@ -39,7 +39,7 @@ impl ConfigStore {
         let version: u32 = tx
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .map_err(|_| Error::storage())?;
-        if !matches!(version, 0 | 4 | 5 | schema::VERSION) {
+        if !matches!(version, 0 | 4 | 5 | 6 | schema::VERSION) {
             return Err(Error::retryable(
                 "unsupported_database",
                 "database schema is incompatible with this orchestrator",
@@ -71,6 +71,9 @@ impl ConfigStore {
             }
         } else if version == 5 {
             schema::migrate_v5(&tx)?;
+        }
+        if matches!(version, 5 | 6) {
+            schema::migrate_v6(&tx)?;
         }
         let config = match (initialized(&tx)?, initial) {
             (true, Some(_)) => {
@@ -165,7 +168,10 @@ fn write_config(db: &Connection, config: &OrchestratorConfig) -> Result<()> {
     .map_err(|_| Error::storage())?;
     models::write(db, &config.models)?;
     speech::write(db, config.speech.as_ref())?;
-    acp::write(db, config.acp.as_ref())
+    for (index, agent) in config.acp.iter().chain(&config.acp_fallbacks).enumerate() {
+        acp::write(db, index + 1, agent)?;
+    }
+    Ok(())
 }
 
 fn read_config(db: &Connection) -> Result<OrchestratorConfig> {
@@ -177,11 +183,13 @@ fn read_config(db: &Connection) -> Result<OrchestratorConfig> {
         .next()
         .map_err(|_| Error::storage())?
         .ok_or_else(Error::config)?;
+    let mut agents = acp::read(db)?.into_iter();
     let config = OrchestratorConfig {
         workspace: column::<String>(row, "workspace")?.into(),
         models: models::read(db)?,
         speech: speech::read(db)?,
-        acp: acp::read(db)?,
+        acp: agents.next(),
+        acp_fallbacks: agents.collect(),
         limits: RuntimeLimits {
             channel_capacity: column(row, "channel_capacity")?,
             inference_timeout_ms: column(row, "inference_timeout_ms")?,
@@ -209,13 +217,4 @@ fn column<T: FromSql>(row: &Row<'_>, name: &str) -> Result<T> {
 
 fn path_text(path: &Path) -> Result<&str> {
     path.to_str().ok_or_else(Error::config)
-}
-
-fn read_strings(db: &Connection, sql: &str) -> Result<Vec<String>> {
-    let mut statement = db.prepare(sql).map_err(|_| Error::storage())?;
-    statement
-        .query_map([], |row| row.get(0))
-        .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<_>>()
-        .map_err(|_| Error::config())
 }
