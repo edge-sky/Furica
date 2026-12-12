@@ -450,6 +450,12 @@ async fn reachable_agent_errors_do_not_try_the_backup() {
             matches!(error, furica_executor::Error::Protocol(_)),
             "{error:?}"
         );
+        let expected = if mode == "reject-init" {
+            "initialize (-32603): agent rejected initialization"
+        } else {
+            "session/new (-32000): sign in required"
+        };
+        assert!(error.to_string().contains(expected), "{error}");
         assert!(!dir.path().join("backup.jsonl").exists());
         let _ = executor.shutdown().await;
     }
@@ -506,6 +512,12 @@ async fn internal_prompt_failure_keeps_the_default_for_the_next_session() {
     let error = joined(run).await.unwrap_err();
     assert!(
         matches!(error, furica_executor::Error::Protocol(_)),
+        "{error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("session/prompt (-32603): agent task failed"),
         "{error}"
     );
     let run = open(executor.clone(), dir.path().into()).await;

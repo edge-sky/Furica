@@ -133,7 +133,7 @@ enum NextAction {
 }
 
 fn protocol_error(message: impl Into<String>) -> agent_client_protocol::Error {
-    agent_client_protocol::Error::internal_error().data(Value::String(message.into()))
+    agent_client_protocol::Error::new(-32603, message)
 }
 
 fn truncate(value: &str, limit: usize) -> String {
@@ -505,7 +505,7 @@ async fn run_prompt(
         tokio::select! {
             biased;
             result = &mut request => {
-                return Ok(PromptEnd::Response(result.map_err(|error| Error::Protocol(error.to_string()))?));
+                return Ok(PromptEnd::Response(result.map_err(|error| Error::Protocol(format!("session/prompt ({}): {error}", i32::from(error.code))))?));
             }
             _ = cancel.cancelled() => {
                 send_cancel(connection, session_id, run_id, waiters, changes)?;

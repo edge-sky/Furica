@@ -65,7 +65,11 @@ pub(super) async fn drive(
             .block_task(),
     )
     .await
-    .map_err(|_| protocol_error("ACP session creation timed out"))??;
+    .map_err(|_| protocol_error("ACP session creation timed out"))?
+    .map_err(|mut error| {
+        error.message = format!("session/new ({}): {}", i32::from(error.code), error.message);
+        error
+    })?;
     let remote_session_id = opened.session_id;
     let result = async {
         if cancel.is_cancelled() {
@@ -173,7 +177,10 @@ pub(super) async fn drive(
                                 .map_err(|_| protocol_error("active run lock poisoned"))? =
                                 None;
                             cancel_all_waiters(&waiters, &question_tx);
-                            return Err(protocol_error(error.to_string()));
+                            return Err(protocol_error(match error {
+                                Error::Protocol(message) => message,
+                                other => other.to_string(),
+                            }));
                         }
                     };
                     let summary = active

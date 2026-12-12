@@ -299,11 +299,12 @@ impl AcpExecutor {
     }
 }
 
-fn rpc_error(error: agent_client_protocol::Error) -> Error {
+fn rpc_error(method: &str, error: agent_client_protocol::Error) -> Error {
+    let message = format!("{method} ({}): {error}", i32::from(error.code));
     if agent_client_protocol::is_incoming_transport_closed(&error) {
-        Error::AgentUnavailable(error.to_string())
+        Error::AgentUnavailable(message)
     } else {
-        Error::Protocol(error.to_string())
+        Error::Protocol(message)
     }
 }
 
@@ -325,7 +326,7 @@ pub(super) async fn initialize(
     )
     .await
     .map_err(|_| Error::AgentUnavailable("ACP initialization timed out".into()))?
-    .map_err(rpc_error)?;
+    .map_err(|e| rpc_error("initialize", e))?;
     if init.protocol_version != ProtocolVersion::V1 {
         return Err(Error::Protocol(
             "agent selected unsupported ACP protocol version".into(),
@@ -350,7 +351,7 @@ pub(super) async fn initialize(
         )
         .await
         .map_err(|_| Error::Timeout("ACP authentication"))?
-        .map_err(rpc_error)?;
+        .map_err(|e| rpc_error("authenticate", e))?;
     }
     Ok(init.agent_capabilities)
 }
