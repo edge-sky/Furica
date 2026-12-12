@@ -1,0 +1,9 @@
+%% 范围：后台任务与结果
+%% 上层：flow.mmd
+%% 依据：furica-orchestrator/src/router/application/events.rs; furica-orchestrator/src/router/application/tasks.rs; furica-orchestrator/src/router/application/tools.rs
+flowchart LR
+    tools["tools"]:::external -->|子任务| events["events"]
+    events -->|生成请求| tasks["tasks"]:::external
+    tasks -->|后台任务终态| events
+    events -->|公开结果| conversation["conversation"]:::external
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4

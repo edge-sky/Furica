@@ -1,0 +1,9 @@
+%% 范围：Router 的 ACP 任务和问答
+%% 上层：flow.mmd
+%% 依据：furica-orchestrator/src/router/application/acp.rs; furica-orchestrator/src/router/application/tools.rs; furica-executor/src/tasks/application/acp.rs
+flowchart LR
+    tools["tools"]:::external <-->|任务与答复| acp["acp"]
+    interaction["interaction"]:::external <-->|用户问题与答复| acp
+    acp <-->|普通问题| conversation["conversation"]:::external
+    acp <-->|任务、控制与执行器响应| tasks["tasks"]:::external
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4

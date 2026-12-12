@@ -1,4 +1,4 @@
-%% 范围：Shell Tauri 应用包装；不拥有 Session 归属或业务任务策略。
+%% 范围：Shell Tauri 应用包装；封装主对话与任务入口。
 %% 上层：../flow.mmd
 %% 依据：furica-shell/src-tauri/src/application/mod.rs; furica-shell/src-tauri/src/application/configuration.rs; furica-shell/src-tauri/src/application/history.rs; furica-shell/src-tauri/src/application/tasks.rs; furica-shell/src-tauri/src/application/voice.rs; furica-shell/src-tauri/src/application/lifecycle.rs
 %% 下钻：voice.mmd
@@ -11,6 +11,8 @@ flowchart LR
     lifecycle["lifecycle<br/>启动、停止与退出协调"]
     orchestrator["外部：Orchestrator"]:::external
     platform["外部：平台能力"]:::external
+    ui <-->|文字、控制与答复| entry["ShellState"]
+    entry <--> orchestrator
     ui <-->|"配置"| configuration
     ui <-->|"历史"| history
     ui <-->|"任务控制"| tasks

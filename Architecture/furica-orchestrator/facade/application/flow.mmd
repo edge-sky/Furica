@@ -1,33 +1,9 @@
-%% 范围：Orchestrator 应用用例；不展开 routing 或基础设施内部。
+%% 范围：内嵌接口与查询投影
 %% 上层：../flow.mmd
-%% 依据：furica-orchestrator/src/facade/application/mod.rs; furica-orchestrator/src/facade/application/interaction.rs; furica-orchestrator/src/facade/application/voice.rs; furica-orchestrator/src/facade/application/lifecycle.rs; furica-orchestrator/src/facade/application/delivery.rs
-%% 下钻：routing/flow.mmd; configuration.mmd; lifecycle.mmd
+%% 依据：furica-orchestrator/src/facade/application/mod.rs; furica-orchestrator/src/facade/application/projection.rs
 flowchart LR
-    client["外部：内嵌调用方"]:::external
-    routing["routing<br/>标签路由、任务与输出编排"]
-    configuration["configuration<br/>配置保存与应用"]
-    interaction["interaction<br/>交互操作与事件交付"]
-    voice["voice<br/>语音上传、下载与播放反馈"]
-    voice_lease["voice_lease<br/>通道占用与心跳状态"]
-    sessions["sessions<br/>只读历史与记录查询"]
-    delivery["delivery<br/>Session / ACP 记录交付与保存确认"]
-    projection["projection<br/>对外查询投影"]
-    lifecycle["lifecycle<br/>更新与退出时收尾"]
-    infrastructure["外部：存储、音频与能力资源"]:::external
-    client <-->|"输入与任务操作"| routing
-    client <-->|"配置"| configuration
-    client <-->|"交互操作"| interaction
-    client <-->|"语音传输与反馈"| voice
-    client <-->|"历史查询"| sessions
-    client -->|"退出"| lifecycle
-    interaction -->|"输入与打断"| routing
-    voice <-->|"语音输入与播放反馈"| routing
-    voice <-->|"维护通道"| voice_lease
-    routing <-->|"取得 Session 与接收记录"| delivery
-    sessions -->|"形成查询结果"| projection
-    configuration -->|"资源替换时停止旧任务"| routing
-    configuration -->|"资源替换时关闭通道"| voice
-    lifecycle -->|"停止任务与输出"| routing
-    lifecycle -->|"关闭通道"| voice
-    configuration & routing & voice & delivery & sessions <-->|"各自所需资源与记录"| infrastructure
-    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;
+    shell["Shell"]:::external <--> api["Orchestrator"]
+    api <-->|请求与响应| router["Router"]:::external
+    shell <-->|消息与任务视图| projection["projection"]
+    projection --> router
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4

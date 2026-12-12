@@ -4,8 +4,9 @@
 %% 下钻：application/flow.mmd
 flowchart LR
     embedded["外部：内嵌 Shell"]:::external
-    application["application<br/>统一应用用例"]
+    application["application<br/>内嵌接口与查询投影"]
     error["error<br/>统一错误表达"]
-    embedded <-->|"直接调用与事件订阅"| application
+    embedded <-->|"输入与输出"| application
+    application <-->|输入与输出| router["Router"]:::external
     application -->|"报告错误"| error
     classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;

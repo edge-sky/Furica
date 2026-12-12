@@ -1,0 +1,12 @@
+%% 范围：会话分发
+%% 上层：flow.mmd
+%% 依据：furica-orchestrator/src/router/application/conversation.rs; furica-orchestrator/src/router/domain.rs; furica-orchestrator/src/infrastructure/sqlite/memory.rs
+flowchart LR
+    interaction["interaction"]:::external -->|文字| conversation["conversation"]
+    recognition["recognition"]:::external -->|转写| conversation
+    events["events"]:::external -->|后台结果| conversation
+    acp["acp"]:::external -->|普通问题| conversation
+    conversation <-->|Route 与 Main| tasks["tasks"]:::external
+    conversation <-->|分发决定与记录| delivery["delivery"]:::external
+    conversation -->|用户输出| facade["facade"]:::external
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4

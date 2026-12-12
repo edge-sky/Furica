@@ -1,0 +1,19 @@
+%% 范围：Router 应用模块
+%% 上层：../../router.mmd
+%% 依据：furica-orchestrator/src/router/application/mod.rs; furica-orchestrator/src/router/application/interaction.rs; furica-orchestrator/src/router/application/tasks.rs; furica-orchestrator/src/router/application/conversation.rs; furica-orchestrator/src/router/application/acp.rs
+%% 下钻：conversation.mmd; tasks.mmd; events.mmd; acp.mmd; output.mmd; voice.mmd; configuration.mmd; lifecycle.mmd
+flowchart LR
+    facade["facade"]:::external <--> interaction["interaction"]
+    facade <--> channel["channel"]
+    facade <--> journal["journal"]
+    facade --> configuration["configuration"] & lifecycle["lifecycle"]
+    channel <--> voice_lease["voice_lease"]
+    voice["voice"] --> interaction
+    interaction --> recognition["recognition"]
+    interaction --> conversation["conversation"] & output["output"] & acp["acp"]
+    recognition & events["events"] & acp --> conversation
+    conversation & recognition & journal & tools["tools"] & acp <--> tasks["tasks"]
+    configuration & lifecycle --> tasks & channel
+    tasks --> events & output & delivery["delivery"]
+    tasks <-->|任务与响应| executor["Executor"]:::external
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4

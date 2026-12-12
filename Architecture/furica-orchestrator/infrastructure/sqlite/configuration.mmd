@@ -1,16 +1,20 @@
-%% 范围：配置存储与 v4、v5、v6 到 v7 的迁移。
+%% 范围：配置存储与 v4–v8 到 v9 的迁移。
 %% 上层：flow.mmd
-%% 依据：furica-orchestrator/src/infrastructure/sqlite/configuration.rs; furica-orchestrator/src/infrastructure/sqlite/configuration/schema.rs; furica-orchestrator/src/infrastructure/sqlite/configuration/legacy.rs; furica-orchestrator/src/infrastructure/sqlite/configuration/models.rs; furica-orchestrator/src/infrastructure/sqlite/configuration/speech.rs
+%% 依据：furica-orchestrator/src/infrastructure/sqlite/migrate_journal.rs; furica-orchestrator/src/infrastructure/sqlite/configuration.rs; furica-orchestrator/src/infrastructure/sqlite/configuration/schema.rs; furica-orchestrator/src/infrastructure/sqlite/configuration/legacy.rs; furica-orchestrator/src/infrastructure/sqlite/configuration/models.rs; furica-orchestrator/src/infrastructure/sqlite/configuration/speech.rs
 flowchart TD
     open["打开配置数据库"] --> version{"配置存储版本"}
-    version -->|"v4 JSON 字段"| migrate["读取配置并转换为 v7 结构化表"]
+    version -->|"v4 JSON 字段"| migrate["读取配置并转换为结构化配置表"]
     version -->|"v5 结构化表"| remove["移除旧服务配置列和 Origin 表"]
     version -->|"v6 单 Agent"| acp["保留默认 Agent 和参数；支持按顺序保存备用 Agent"]
     remove --> acp
-    migrate & acp --> valid{"事务内校验配置并完成迁移"}
+    version -->|"v7"| journal["按入库顺序合并旧消息，保留标签和调度状态"]
+    migrate & acp --> journal
+    version -->|"v8"| clear["清理旧 Agent 明细和运行记录"]
+    journal --> clear
+    clear --> valid{"事务内校验配置并完成迁移"}
     valid -->|"否"| rollback["回滚事务并报告错误"]
-    valid -->|"是"| preserve["保留 Session 与任务表，提交迁移"]
-    version -->|"v7"| ready["使用结构化配置表"]
+    valid -->|"是"| preserve["提交主对话和配置迁移"]
+    version -->|"v9"| ready["使用结构化配置表"]
     preserve --> ready
     ready --> read["同一读事务直接映射现有配置类型<br/>正常读写不经过 JSON"]
     ready --> write["事务写入类型化列、列表顺序与模型外键"]

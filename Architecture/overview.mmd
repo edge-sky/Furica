@@ -1,18 +1,32 @@
-%% 范围：Furica 系统；只定义直接子模块的交互。
+%% 范围：Furica 事件驱动架构。Router 属于 Orchestrator。
 %% 上层：README.md
-%% 依据：Cargo.toml; furica-shell/src-tauri/Cargo.toml; furica-orchestrator/src/lib.rs; furica-executor/src/lib.rs; furica-adapters/src/lib.rs; furica-local/src/lib.rs
+%% 依据：docs/router-event-driven-proposal.md; furica-orchestrator/src/router/mod.rs; furica-executor/src/tasks/ports.rs
 %% 下钻：furica-shell/flow.mmd; furica-orchestrator/flow.mmd; furica-executor/flow.mmd; furica-adapters/flow.mmd; furica-local/flow.mmd
-flowchart TD
-    shell["furica-shell<br/>交互与平台适配"]
-    orchestrator["furica-orchestrator<br/>业务编排与内嵌调用"]
-    executor["furica-executor<br/>任务执行与能力契约"]
-    adapters["furica-adapters<br/>外部能力适配"]
-    local["furica-local<br/>本地推理能力"]
-    shell -->|"进程内调用、输入与实际执行反馈"| orchestrator
-    orchestrator -->|"状态、结果、音频与控制通知"| shell
-    orchestrator -->|"任务、上下文、所用能力与任务控制"| executor
-    executor -->|"回调、执行记录与结果"| orchestrator
-    orchestrator -->|"选择与装配"| adapters
-    orchestrator -->|"选择与装配"| local
-    adapters -.->|"实现能力契约"| executor
-    local -.->|"实现本地能力契约"| executor
+flowchart LR
+    User["用户"]:::external
+    Shell["Shell"]
+    Router["Router"]:::hub
+    Executor["Executor"]
+    Text["文本模型"]
+    STT["语音识别"]
+    TTS["语音合成"]
+    ACP["ACP"]
+    Local["本地能力"]
+
+    User -->|输入| Shell
+    Shell -->|用户输入| Router
+    Router -->|用户输出| Shell
+    Shell -->|输出| User
+
+    Router -->|创建与控制任务| Executor
+    Executor -->|执行器响应| Router
+
+    Executor <--> Text
+    Executor <--> STT
+    Executor <--> TTS
+    Executor <--> ACP
+    Executor <--> Local
+
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4
+    classDef hub fill:#2563eb,color:#fff,stroke:#1d4ed8,stroke-width:3px
+    style Executor fill:#15803d,color:#fff,stroke:#166534

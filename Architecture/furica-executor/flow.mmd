@@ -1,21 +1,14 @@
-%% 范围：furica-executor；任务执行与既有能力/记录模块之间的交互。
+%% 范围：Executor 任务与能力
 %% 上层：../overview.mmd
-%% 依据：furica-executor/src/lib.rs; furica-executor/src/tasks/application/mod.rs; furica-executor/src/sessions/mod.rs; furica-executor/src/playback.rs
+%% 依据：furica-executor/src/lib.rs; furica-executor/src/tasks/application/mod.rs; furica-executor/src/tasks/application/acp.rs; furica-executor/src/conversation/mod.rs
 %% 下钻：tasks/flow.mmd
 flowchart LR
-    caller["外部：Orchestrator"]:::external
-    tasks["tasks<br/>会话无关的任务执行"]
-    sessions["sessions<br/>Session / ACP 记录与执行能力"]
-    text_model["text_model<br/>文本模型契约与调用校验"]
-    stt["stt<br/>识别契约与调用校验"]
-    tts["tts<br/>合成契约与流校验"]
-    audio["audio<br/>音频帧与格式规则"]
-    playback["playback<br/>播放进度与交付契约"]
-    caller <-->|"提交、控制、反馈与回调"| tasks
-    caller <-->|"业务上下文记录与 ACP 执行"| sessions
-    tasks <-->|"文本生成"| text_model
-    tasks <-->|"完整片段识别"| stt
-    tasks <-->|"流式音频合成"| tts
-    stt & tts -->|"复用音频规则"| audio
-    tasks -->|"校验播放反馈"| playback
-    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;
+    router["Router"]:::external <-->|任务、控制与响应| tasks["tasks"]
+    router <-->|业务记录与保存确认| conversation["conversation"]
+    tasks <-->|Agent 调用与查询| conversation
+    conversation <--> acp["ACP"]:::external
+    tasks <--> text_model["text_model"]
+    tasks <--> stt["stt"] & tts["tts"]
+    stt & tts --> audio["audio"]
+    tasks --> playback["playback"]
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4

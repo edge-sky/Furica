@@ -1,0 +1,9 @@
+%% 范围：Router 生命周期
+%% 上层：flow.mmd
+%% 依据：furica-orchestrator/src/router/application/lifecycle.rs; furica-orchestrator/src/router/application/tasks.rs; furica-orchestrator/src/router/application/channel.rs
+flowchart LR
+    facade["facade"]:::external --> lifecycle["lifecycle"]
+    lifecycle --> channel["channel"]:::external
+    lifecycle --> tasks["tasks"]:::external
+    lifecycle --> components["components"]:::external
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4

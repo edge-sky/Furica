@@ -1,0 +1,10 @@
+%% 范围：Router 的采集和识别
+%% 上层：flow.mmd
+%% 依据：furica-orchestrator/src/router/application/voice.rs; furica-orchestrator/src/router/application/recognition.rs; furica-orchestrator/src/router/application/channel.rs; furica-orchestrator/src/router/application/interaction.rs
+flowchart LR
+    channel["channel"]:::external -->|音频| voice["voice"]
+    voice <--> audio["infrastructure.audio"]:::external
+    voice -->|起声与语音段| interaction["interaction"]:::external
+    interaction --> recognition["recognition"]:::external
+    recognition <-->|识别请求与结果| tasks["tasks"]:::external
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4

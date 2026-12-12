@@ -1,0 +1,10 @@
+%% 范围：Router 的输出与播放反馈
+%% 上层：flow.mmd
+%% 依据：furica-orchestrator/src/router/application/output.rs; furica-orchestrator/src/router/application/channel.rs; furica-orchestrator/src/infrastructure/audio/output.rs
+flowchart LR
+    tasks["tasks"]:::external -->|文本与音频| output["output"]
+    interaction["interaction"]:::external -->|打断| output
+    output <-->|音频与播放反馈| channel["channel"]:::external
+    output -->|文本与状态| facade["facade"]:::external
+    output -->|播放记录| delivery["delivery"]:::external
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4

@@ -1,0 +1,12 @@
+%% 范围：任务与工具请求
+%% 上层：flow.mmd
+%% 依据：furica-orchestrator/src/router/application/tasks.rs; furica-orchestrator/src/router/application/tools.rs; furica-executor/src/tasks/ports.rs
+flowchart LR
+    executor["Executor"]:::external <-->|任务、控制与响应| tasks["tasks"]
+    tasks <-->|工具请求与回执| tools["tools"]:::external
+    tasks <--> conversation["conversation"]:::external
+    tasks --> delivery["delivery"]:::external
+    tasks --> events["events"]:::external
+    tasks --> output["output"]:::external
+    tasks --> acp["acp"]:::external
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4

@@ -1,11 +1,8 @@
-%% 范围：提示词策略选择与模板构造，不拥有 Session 或执行任务。
+%% 范围：提示词构造
 %% 上层：flow.mmd
-%% 依据：furica-orchestrator/src/prompts/application.rs; furica-orchestrator/src/facade/application/routing/conversation.rs; furica-orchestrator/src/infrastructure/prompts.rs
-flowchart TD
-    input["接收入口、请求用途与调用方准备的信息"] --> select["选择对应用途的模板策略<br/>使用覆盖模板或内置默认"]
-    template["外部：调用方提供的模板内容"]:::external --> select
-    select --> build["调用策略方法，按模板拼接变量<br/>仅替换一次，不递归解释变量内容"]
-    build --> validate["检查缺失变量、空内容与字节限制"]
-    validate --> result["返回提示词内容或具体错误"]
-    result --> caller["外部：上下文组织<br/>汇合提示词与其他上下文"]:::external
-    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;
+%% 依据：furica-orchestrator/src/prompts/application.rs; furica-orchestrator/src/router/application/conversation.rs; furica-orchestrator/src/infrastructure/prompts.rs
+flowchart LR
+    router["Router"]:::external <-->|提示词| prompts["application"]
+    prompts --> ports["ports"]:::external
+    infrastructure["infrastructure"]:::external -->|模板| prompts
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4
