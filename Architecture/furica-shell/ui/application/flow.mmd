@@ -9,6 +9,8 @@ flowchart LR
     tasks["tasks<br/>执行任务查询与控制"]
     infrastructure["外部：UI 基础设施"]:::external
     presets["外部：供应商预设"]:::external
+    mapping["外部：ACP 来源与版本映射"]:::external
+    configuration & history --> mapping
     page <-->|"设置操作与状态"| configuration
     page <-->|"历史操作与结果"| history
     page <-->|"任务操作与状态"| tasks

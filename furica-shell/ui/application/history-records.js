@@ -1,3 +1,4 @@
+import { manualName } from "../domain/configuration/acp-agents.js";
 import { call } from "../infrastructure/orchestrator.js";
 import { diagnostic, messageBubble, textElement } from "../infrastructure/dom.js";
 import { takeRecordedReply } from "./live-replies.js";
@@ -173,7 +174,7 @@ export function renderRecord(resource, record, old) {
 
   const article = old ?? textElement("article", undefined, "record");
   const run = resource === "runs";
-  const title = run ? record.agent_id || "未命名 Agent" : record.title || record.name || "未命名工具";
+  const title = run ? manualName(record.agent_id) || "未命名 Agent" : record.title || record.name || "未命名工具";
   const tags = run ? record.tags ?? [] : [];
   const heading = textElement("strong", [title, ...tags.map(tag => `#${tag}`)].join(" · "), "record-name");
   const metadata = textElement("p", undefined, "record-meta");

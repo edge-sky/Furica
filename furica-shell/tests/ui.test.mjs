@@ -410,7 +410,7 @@ test("system path selection saves absolute paths, preserves drafts on cancel/err
   await ui.get("settings").onclick();
   await ui.get("acp-connect").onclick();
   const paths = { children: [ui.get("runtime-paths"), ui.get("acp-manual")] };
-  edit(labelControl(paths, "Agent ID"), "my-agent");
+  edit(labelControl(paths, "Agent 名称"), "my-agent");
   edit(labelControl(paths, "启动参数（JSON 字符串数组）"), '["--stdio"]');
   assert.equal(labelControl(paths, "工作区文件夹").readOnly, true);
   assert.equal(labelControl(paths, "ACP 可执行文件").readOnly, true);
@@ -435,7 +435,7 @@ test("system path selection saves absolute paths, preserves drafts on cancel/err
   await ui.get("config-save").onclick();
   assert.equal(saved.workspace, "/Users/测试/工作 空间");
   assert.equal(saved.acp.command, selected);
-  assert.equal(saved.acp.agent_id, "my-agent");
+  assert.match(saved.acp.agent_id, /^manual:[a-f0-9]{32}:my-agent$/);
   assert.deepEqual(saved.acp.args, ["--stdio"]);
   assert.deepEqual(saved.limits, { max_runs: 3 });
   assert.equal(labelControl(paths, "工作区文件夹").value, saved.workspace);
@@ -668,101 +668,46 @@ test("advanced JSON problems are shown in their editor without a global banner",
   assert.equal(ui.calls.filter((c) => c.operation === "configuration_save").length, 0);
 });
 
-test("known agents use status cards and the manual connection collapses after saving", async () => {
-  const presets = [
-    { name: "Claude", agent_id: "claude", binary: "claude-agent-acp", command: null, args: [], installed: false },
-    { name: "Codex", agent_id: "codex", binary: "codex-acp", command: null, args: [], installed: true },
-    { name: "Gemini CLI", agent_id: "gemini", binary: "gemini", command: "/bin/gemini", args: ["--acp"], installed: true },
-    { name: "OpenCode", agent_id: "opencode", binary: "opencode", command: "/tools/opencode", args: ["acp"], installed: true },
-  ];
-  let saved = { workspace: "/workspace", acp: { agent_id: "existing", command: "/existing", args: ["--stdio"] } };
+test("manual agents preserve local configurations and accept identical names, programs and arguments", async () => {
+  const local = { agent_id: "opencode", command: "/tools/opencode", args: ["acp"] };
+  let saved = { workspace: "/workspace", acp: local };
   const ui = await page((op, args) => {
     if (op === "configuration") return saved;
-    if (op === "acp_detect") return presets;
     if (op === "configuration_save") saved = JSON.parse(JSON.stringify(args.configuration));
-    return null;
-  }, () => "/my/agent");
+  }, () => local.command);
   await ui.get("settings").onclick();
-  const list = ui.get("acp-agents"), card = (name) => list.children.find((c) => c.getAttribute("aria-label") === name);
-  const has = (root, text) => Boolean(findElement(root, (e) => e.textContent === text));
-  const check = (name, label, checked) => {
-    const input = labelControl(card(name), label);
-    input.checked = checked; input.onchange();
-  };
-  assert.equal(list.children.length, 5);
-  assert.ok(has(card("Claude"), "未找到 ACP 适配器 claude-agent-acp。"));
-  assert.ok(has(card("Claude"), "npm install -g @agentclientprotocol/claude-agent-acp"));
-  assert.ok(has(card("Codex"), "已检测到 CLI，未找到 ACP 适配器 codex-acp。"));
-  assert.ok(has(card("Codex"), "npm install -g @agentclientprotocol/codex-acp"));
-  assert.match(ui.get("acp-feedback").textContent, /找到 2 个可用/);
-  assert.ok(!has(card("Claude"), "删除"));
-  assert.ok(!has(card("OpenCode"), "ACP 可执行文件"));
-  assert.ok(has(card("existing"), "删除"));
-  assert.equal(labelControl(card("OpenCode"), "启用").getAttribute("role"), "switch");
-  check("OpenCode", "启用", true);
-  namedButton(card("OpenCode"), "设为默认").onclick();
-  check("OpenCode", "启用", false);
-  assert.equal(namedButton(card("OpenCode"), "设为默认").hidden, true);
-  assert.equal(namedButton(card("existing"), "默认").getAttribute("aria-pressed"), "true");
-  check("OpenCode", "启用", true);
-  namedButton(card("OpenCode"), "设为默认").onclick();
-  assert.equal(saved.acp.agent_id, "existing");
+  assert.equal(ui.get("acp-detect"), undefined);
+  assert.ok(!ui.calls.some(c => c.operation === "acp_detect"));
+  const list = ui.get("acp-agents"), form = ui.get("acp-manual");
+  assert.equal(list.children.length, 1);
+  assert.ok(findElement(list, e => e.textContent === "手动添加 · /tools/opencode"));
+  for (let i = 0; i < 2; i++) {
+    ui.get("acp-connect").onclick();
+    edit(labelControl(form, "Agent 名称"), local.agent_id);
+    await namedButton(form, "选择文件…").onclick();
+    edit(labelControl(form, "启动参数（JSON 字符串数组）"), "invalid");
+    await ui.get("config-save").onclick();
+    assert.equal(form.hidden, false);
+    assert.equal(list.children.length, i + 1);
+    edit(labelControl(form, "启动参数（JSON 字符串数组）"), JSON.stringify(local.args));
+    await ui.get("config-save").onclick();
+    assert.equal(form.hidden, true);
+  }
+  assert.deepEqual(saved.acp, local);
+  const [a, b] = saved.acp_fallbacks;
+  assert.equal(new Set([local.agent_id, a.agent_id, b.agent_id]).size, 3);
+  assert.deepEqual({...a, agent_id: local.agent_id}, local);
+  assert.deepEqual({...b, agent_id: local.agent_id}, local);
+  assert.deepEqual(list.children.map(c => c.getAttribute("aria-label")), ["opencode", "opencode", "opencode"]);
+  namedButton(list.children[2], "设为默认").onclick();
+  namedButton(list.children[2], "删除").onclick();
   await ui.get("config-save").onclick();
-  assert.equal(saved.acp.agent_id, "opencode");
-  assert.deepEqual(saved.acp.args, ["acp"]);
-  assert.equal(namedButton(card("OpenCode"), "默认").getAttribute("aria-pressed"), "true");
-  assert.equal(namedButton(card("existing"), "设为默认").getAttribute("aria-pressed"), "false");
-  assert.ok(!has(card("OpenCode"), "删除"));
-  ui.get("acp-connect").onclick();
-  const form = ui.get("acp-manual");
-  edit(labelControl(form, "Agent ID"), "custom");
-  await namedButton(form, "选择文件…").onclick();
-  edit(labelControl(form, "启动参数（JSON 字符串数组）"), "invalid");
+  assert.deepEqual(saved.acp, b);
+  assert.deepEqual(saved.acp_fallbacks, [local]);
+  namedButton(list.children[0], "删除").onclick();
   await ui.get("config-save").onclick();
-  assert.equal(form.hidden, false);
-  assert.equal(saved.acp_fallbacks.length, 1);
-  edit(labelControl(form, "启动参数（JSON 字符串数组）"), '["two words"]');
-  await ui.get("config-save").onclick();
-  assert.equal(form.hidden, true);
-  assert.deepEqual(saved.acp_fallbacks.at(-1).args, ["two words"]);
-  assert.ok(!has(card("custom"), "ACP 可执行文件"));
-  namedButton(card("custom"), "删除").onclick();
-  await ui.get("config-save").onclick();
-  assert.equal(saved.acp_fallbacks.length, 1);
-  assert.equal(card("custom"), undefined);
-});
-
-test("ACP recheck distinguishes permission problems, keeps drafts and recovers from failure", async () => {
-  const codex = { name: "Codex", agent_id: "codex", binary: "codex-acp", args: [], installed: true, binary_found: true, command: null };
-  let fail = false;
-  const ui = await page((op) => {
-    if (op === "configuration") return { workspace: "/workspace" };
-    if (op === "acp_detect") {
-      if (fail) throw new Error("detection failed");
-      return [codex, { name: "Gemini CLI", agent_id: "gemini", binary: "gemini", installed: false, command: null }];
-    }
-  });
-  await ui.get("settings").onclick();
-  const list = ui.get("acp-agents"), retry = ui.get("acp-detect");
-  const has = (text) => Boolean(findElement(list, (e) => e.textContent === text));
-  assert.ok(has("已找到 codex-acp，请检查文件的执行权限。"));
-  assert.ok(has("未找到 gemini。请安装 CLI 或检查 PATH。"));
-  assert.ok(!has("安装指引"));
-  ui.get("acp-connect").onclick();
-  const id = labelControl(ui.get("acp-manual"), "Agent ID");
-  edit(id, "my-agent");
-  fail = true;
-  await retry.onclick();
-  assert.match(ui.get("acp-feedback").textContent, /检测失败/);
-  assert.equal(retry.disabled, false);
-  assert.equal(list.children.length, 2);
-  fail = false;
-  codex.command = "/bin/codex-acp";
-  await retry.onclick();
-  assert.equal(labelControl(list.children[0], "启用").checked, false);
-  assert.match(ui.get("acp-feedback").textContent, /找到 1 个可用/);
-  assert.equal(labelControl(ui.get("acp-manual"), "Agent ID").value, "my-agent");
-  assert.ok(!ui.calls.some(c => c.operation === "configuration_save"));
+  assert.deepEqual(saved.acp, local);
+  assert.equal(saved.acp_fallbacks, undefined);
 });
 
 test("Agent details are fetched on demand for the selected invocation and cleared on collapse", async () => {
@@ -918,6 +863,152 @@ test("an escalated form keeps its draft across updates, submits typed values and
   ui.emit({kind:"questions_changed"});
   await ui.flush();
   assert.equal(panel.hidden,true);
+});
+
+test("Registry selection, default and version updates remain drafts until saved", async () => {
+  const local = { agent_id: "codex", command: "/bin/codex-acp", args: [] };
+  let saved = { workspace: "/workspace", acp: local };
+  let version = "2.9.0", fail = false;
+  const ui = await page((op, args) => {
+    if (op === "configuration") return saved;
+    if (op === "acp_registry") return [
+      {id:"codex-acp", name:"Codex", version, description:"OpenAI agent", source:"npx"},
+      {id:"other", name:"Other", version:"1.0.0", description:"Windows", source:null},
+    ];
+    if (op === "acp_registry_connect") {
+      assert.deepEqual(Object.keys(args).sort(), ["id", "version"]);
+      assert.equal(args.version, version);
+      if (fail) throw new Error("download failed");
+      return {agent_id:"registry:codex-acp", command:`/data/acp-agents/codex-acp/${version}/launch`, args:["/app/bin"]};
+    }
+    if (op === "configuration_save") saved = JSON.parse(JSON.stringify(args.configuration));
+  });
+  await ui.get("settings").onclick();
+  assert.equal(ui.get("acp-directory").hidden, true);
+  assert.ok(!ui.calls.some(c => c.operation === "acp_registry"));
+  await ui.get("acp-browse").onclick();
+  const list = ui.get("acp-directory-list");
+  assert.equal(namedButton(list, "暂不支持").disabled, true);
+  edit(ui.get("acp-search"), "OPENAI");
+  assert.equal(list.children.length, 1);
+  await namedButton(list, "接入").onclick();
+  assert.equal(namedButton(list, "已接入").disabled, true);
+  assert.equal(saved.acp.agent_id, "codex");
+  assert.equal(ui.get("acp-agents").children[1].getAttribute("aria-label"), "Codex");
+  assert.ok(findElement(ui.get("acp-agents"), e => e.textContent === "官方目录 · 2.9.0"));
+  assert.ok(findElement(list, e => e.textContent === "2.9.0 · npm · 备用"));
+  namedButton(ui.get("acp-agents"), "设为默认").onclick();
+  assert.ok(findElement(list, e => e.textContent === "2.9.0 · npm · 默认"));
+  await ui.get("config-save").onclick();
+  assert.equal(saved.acp.agent_id, "registry:codex-acp");
+  assert.deepEqual(saved.acp_fallbacks, [local]);
+  saved.acp.auth_method = "existing";
+  await ui.get("settings").onclick();
+  await ui.get("acp-browse").onclick();
+  assert.equal(namedButton(list, "已接入").disabled, true);
+  version = "2.10.0";
+  await ui.get("acp-refresh").onclick();
+  fail = true;
+  await namedButton(list, "更新").onclick();
+  assert.match(ui.get("acp-directory-status").textContent, /download failed/);
+  assert.ok(namedButton(list, "更新"));
+  fail = false;
+  await namedButton(list, "更新").onclick();
+  assert.match(saved.acp.command, /2\.9\.0/);
+  await ui.get("config-save").onclick();
+  assert.match(saved.acp.command, /2\.10\.0/);
+  assert.equal(saved.acp.auth_method, "existing");
+  assert.deepEqual(saved.acp_fallbacks, [local]);
+  await ui.get("acp-browse").onclick();
+  version = "2.8.0";
+  await ui.get("acp-refresh").onclick();
+  assert.equal(namedButton(list, "已接入").disabled, true);
+  namedButton(ui.get("acp-agents"), "删除").onclick();
+  assert.equal(namedButton(list, "接入").disabled, false);
+  await ui.get("config-save").onclick();
+  assert.deepEqual(saved.acp, local);
+});
+
+test("only the Registry release maps to its directory row even when manual IDs and commands overlap", async () => {
+  const legacy = { agent_id: "registry:demo", command: "/manual", args: [] };
+  let version = "1.0.0";
+  const launch = () => `/data/acp-agents/demo/${version}/launch`;
+  let saved = { workspace: "/workspace", acp: legacy };
+  const ui = await page((op, args) => {
+    if (op === "configuration") return saved;
+    if (op === "configuration_save") saved = JSON.parse(JSON.stringify(args.configuration));
+    if (op === "acp_registry") return [{ id: "demo", name: "Demo", version, description: "", source: "binary" }];
+    if (op === "acp_registry_connect") return { agent_id: "registry:demo", command: launch(), args: [] };
+  }, launch);
+  await ui.get("settings").onclick();
+  ui.get("acp-connect").onclick();
+  edit(labelControl(ui.get("acp-manual"), "Agent 名称"), legacy.agent_id);
+  await namedButton(ui.get("acp-manual"), "选择文件…").onclick();
+  await ui.get("config-save").onclick();
+  const manual = saved.acp_fallbacks[0];
+  const list = ui.get("acp-directory-list");
+  await ui.get("acp-browse").onclick();
+  await namedButton(list, "接入").onclick();
+  await ui.get("config-save").onclick();
+  const installed = saved.acp_fallbacks[1];
+  assert.equal(installed.command, manual.command);
+  assert.equal(new Set([legacy, manual, installed].map(a => a.agent_id)).size, 3);
+  await ui.get("acp-browse").onclick();
+  assert.equal(namedButton(list, "已接入").disabled, true);
+  version = "1.0.1";
+  await ui.get("acp-refresh").onclick();
+  await namedButton(list, "更新").onclick();
+  await ui.get("config-save").onclick();
+  assert.deepEqual(saved.acp, legacy);
+  assert.deepEqual(saved.acp_fallbacks, [manual, { ...installed, command: launch() }]);
+  await ui.get("acp-browse").onclick();
+  const cards = ui.get("acp-agents");
+  namedButton(cards.children[1], "删除").onclick();
+  assert.equal(namedButton(list, "已接入").disabled, true);
+  namedButton(cards.children[1], "删除").onclick();
+  assert.equal(namedButton(list, "接入").disabled, false);
+});
+
+test("removing a Registry profile during an update does not restore it when the download completes", async () => {
+  let finish;
+  const ui = await page(op => {
+    if (op === "configuration") return {
+      workspace: "/workspace", acp: { agent_id: "registry:demo", command: "/data/acp-agents/demo/1.0.0/launch" },
+    };
+    if (op === "acp_registry") return [{ id: "demo", name: "Demo", version: "1.0.1", description: "", source: "binary" }];
+    if (op === "acp_registry_connect") return new Promise(resolve => { finish = resolve; });
+  });
+  await ui.get("settings").onclick();
+  await ui.get("acp-browse").onclick();
+  const list = ui.get("acp-directory-list"), cards = ui.get("acp-agents");
+  const pending = namedButton(list, "更新").onclick();
+  namedButton(cards, "删除").onclick();
+  await ui.get("config-save").onclick();
+  assert.ok(!ui.calls.some(c => c.operation === "configuration_save"));
+  finish({ agent_id: "registry:demo", command: "/data/acp-agents/demo/1.0.1/launch", args: [] });
+  await pending;
+  assert.equal(cards.children.length, 0);
+  assert.equal(namedButton(list, "接入").disabled, false);
+});
+
+test("Registry network failure allows retry and preserves the existing manual draft", async () => {
+  let offline = true;
+  const ui = await page(op => {
+    if (op === "configuration") return {workspace:"/workspace"};
+    if (op === "acp_registry") {
+      if (offline) throw new Error("offline");
+      return [{id:"test", name:"Test", version:"1.0.0", description:"Demo", source:"binary"}];
+    }
+  });
+  await ui.get("settings").onclick();
+  ui.get("acp-connect").onclick();
+  edit(labelControl(ui.get("acp-manual"), "Agent 名称"), "existing");
+  await ui.get("acp-browse").onclick();
+  assert.match(ui.get("acp-directory-status").textContent, /offline/);
+  offline = false;
+  await ui.get("acp-refresh").onclick();
+  assert.equal(ui.get("acp-directory-list").children.length, 1);
+  assert.equal(labelControl(ui.get("acp-manual"), "Agent 名称").value, "existing");
 });
 
 test("Agent calls show literal errors and replies even for end_turn without requesting remote history", async () => {

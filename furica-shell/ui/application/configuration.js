@@ -6,6 +6,7 @@ import { providerPresets } from "../domain/configuration/provider-presets.js";
 
 const purposes = { reply: "业务回复", route: "消息路由与标签" };
 const protocols = { openai_compatible: "Chat Completions", openai_responses: "Responses", anthropic: "Anthropic Messages" };
+const randomId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const node = (tag, text) => { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; return n; };
 const button = (text, action) => { const n = node("button", text); n.type = "button"; n.onclick = action; return n; };
@@ -189,7 +190,7 @@ export function initConfiguration(action, showSettings) {
     picker.setAttribute("aria-label", `选择${label}`);
     wrapper.append(field, picker); return wrapper;
   }
-  const agents = acpSettings({ node, button, input, field, bind, pathInput, forget });
+  const agents = acpSettings({ randomId, node, button, input, field, bind, pathInput, forget });
   function renderRuntimePaths() {
     forget("workspace");
     const picker = pathInput("工作区文件夹", workspace, value => { workspace = value; }, true, "workspace");
@@ -353,8 +354,7 @@ export function initConfiguration(action, showSettings) {
   }
   $("config").oninput = () => { $("config-json-feedback").hidden = true; };
   $("settings").onclick = () => action(async () => {
-    const [configuration] = await Promise.all([call("configuration"), agents.detect()]);
-    load(configuration);
+    load(await call("configuration"));
     $("config-feedback").textContent = "";
     $("active-config").hidden = true;
     showSettings(true);
@@ -364,7 +364,7 @@ export function initConfiguration(action, showSettings) {
   }));
   $("provider-preset").value = "";
   $("provider-add").onclick = () => {
-    const id = `provider-${Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("")}`;
+    const id = `provider-${randomId()}`;
     const preset = providerPresets[$("provider-preset").value] ?? { name: "新供应商", base_url: "", protocol: "openai_compatible" };
     providers().push({ id, ...preset, api_key: "", models: [] });
     renderProviders(); renderSelections();
@@ -385,6 +385,10 @@ export function initConfiguration(action, showSettings) {
     });
   };
   $("config-save").onclick = () => configure(async () => {
+    if (agents.connecting) {
+      $("config-feedback").textContent = "请等待 Agent 接入完成后再保存。";
+      return;
+    }
     if (!complete()) return;
     let configuration;
     try { configuration = JSON.parse($("config").value); }

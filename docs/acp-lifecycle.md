@@ -6,7 +6,7 @@ Executor 通过 `Conversation::with_agents` 接收 Orchestrator 构造的 `Agent
 
 [问题分发](../furica-orchestrator/src/router/application/acp.rs) 将权限请求交给用户。普通问题由 Main 先处理，信息不足时通过 `ask_user` 转给用户。答复同时校验 `run_id` 和 `question_id`。`cancel_run` 只请求取消，终态由执行器返回。
 
-Furica 设置打开时会检测已安装的 Claude ACP、Codex ACP、Gemini CLI 和 OpenCode。检测只检查启动程序。内置 Agent 在设置中以卡片显示；「+连接 Agent」打开手动表单。保存后，手动连接也以卡片显示并可删除。配置中的 `acp` 是唯一默认项，`acp_fallbacks` 按用户配置顺序保存。旧版单 Agent 配置继续作为默认项。 设置交互参考 [Zed External Agents](https://zed.dev/docs/ai/external-agents) 和 [JetBrains ACP](https://www.jetbrains.com/help/ai-assistant/acp.html)。
+[ACP 设置](../furica-shell/ui/application/acp-settings.js) 按官方目录 ID 关联已接入版本和可用更新。每次手动添加都分配独立的 Agent ID。原有本机配置保留为手动项。配置中的 `acp` 是默认项，`acp_fallbacks` 按顺序保存备用项。
 
 Orchestrator 向模型提供默认 Agent 和软件工作区。默认及备用进程均在该目录启动，`session/new.cwd` 使用同一路径。启动失败、握手无响应或建会话前传输断开时，适配器依次尝试已配置的备用项。收到协议拒绝、认证失败或 Agent 自身任务失败时，当前会话直接报告结果。协议握手后在运行记录中保存实际 Agent ID。执行途中断线会中断当前轮次，下一次新建会话优先尝试下一个 Agent。运行时切换保留用户保存的默认设置。
 

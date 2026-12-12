@@ -54,6 +54,42 @@ async fn configuration_errors_keep_the_field_path_across_ipc_and_preserve_saved_
 }
 
 #[tokio::test]
+async fn registry_and_repeated_manual_connections_survive_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = shell(dir.path()).await;
+    let mut candidate = state.dispatch("configuration", json!({})).await.unwrap();
+    let command = dir.path().join("acp-agents/demo/1.0.0/launch");
+    let manual = || json!({"agent_id": format!("manual:{}:Demo", Uuid::new_v4().simple()), "command": command});
+    candidate["acp"] = json!({"agent_id": "registry:demo", "command": command});
+    candidate["acp_fallbacks"] = json!([manual(), manual()]);
+    state
+        .dispatch("configuration_save", json!({"configuration":candidate}))
+        .await
+        .unwrap();
+    state
+        .dispatch("configuration_reload", json!({}))
+        .await
+        .unwrap();
+    let active = state
+        .dispatch("configuration_active", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(active["acp"]["agent_id"], "registry:demo");
+    assert_eq!(active["acp_fallbacks"].as_array().unwrap().len(), 2);
+    for i in 0..2 {
+        assert_eq!(
+            active["acp_fallbacks"][i]["agent_id"],
+            candidate["acp_fallbacks"][i]["agent_id"]
+        );
+        assert_eq!(
+            active["acp_fallbacks"][i]["command"],
+            candidate["acp"]["command"]
+        );
+    }
+    state.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn task_queries_reuse_orchestrator_projection_and_durable_history() {
     let dir = tempfile::tempdir().unwrap();
     let state = shell(dir.path()).await;

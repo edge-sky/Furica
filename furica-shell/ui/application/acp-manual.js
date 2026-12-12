@@ -1,10 +1,10 @@
 // The editable connection exists only while the user is adding an agent.
 export function manualAgentForm(draft, path, { node, button, input, field, bind, pathInput }, cancel) {
   const config = draft.config, form = node("fieldset"), grid = node("div");
-  form.append(node("legend", "连接 Agent"));
+  form.append(node("legend", "手动添加 Agent"));
   grid.className = "config-grid";
   grid.append(
-    field(`${path}.agent_id`, "Agent ID", config.agent_id, (v) => { config.agent_id = v; }, "text", true),
+    field(`${path}.agent_id`, "Agent 名称", draft.name, (v) => { draft.name = v; }, "text", true),
     pathInput("ACP 可执行文件", config.command, (v) => { config.command = v; }, false, `${path}.command`),
   );
   const args = input("启动参数（JSON 字符串数组）", draft.argsText, (v) => { draft.argsText = v; });

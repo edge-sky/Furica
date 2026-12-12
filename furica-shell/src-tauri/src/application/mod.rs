@@ -130,9 +130,6 @@ impl ShellState {
                     .map_err(orchestrator_error)?;
                 Ok(Value::Null)
             }
-            "acp_detect" => tokio::task::spawn_blocking(crate::platform::acp::detect)
-                .await
-                .map_err(|_| Value::String("无法检测本机 ACP Agent".into())),
             "configuration"
             | "configuration_active"
             | "configuration_save"
