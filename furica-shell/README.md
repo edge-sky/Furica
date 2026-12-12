@@ -17,7 +17,7 @@ npm run build
 
 构建产物位于工作区 `target/release/bundle/macos/Furica.app`。
 应用默认使用 macOS Application Support 下 Tauri 为 `app.furica.desktop` 分配的数据目录。
-首次启动自动初始化不带推理能力的配置，可以先使用会话管理，再在“配置”中启用能力。
+首次启动自动初始化不带推理能力的配置，可以先浏览主对话历史，再在“配置”中启用能力。
 默认工作区为该数据目录的 `workspace`；`system-prompt.toml` 首次复制 Orchestrator 提示词示例，
 后续不覆盖，手动编辑后点击“重新加载”。
 
@@ -29,27 +29,27 @@ FURICA_DATA_DIR=/absolute/path/to/new-data FURICA_INITIAL_CONFIG=/absolute/path/
 ```
 
 初始化配置只用于新数据库。已有数据库传入初始化文件会被 Orchestrator 拒绝。
-每个运行实例独占数据目录。旧版 SQLite 配置在启动时自动升级，保留会话与任务记录。
+每个运行实例独占数据目录。旧版 SQLite 配置在启动时自动升级，保留消息、标签与任务记录。
 使用旧版初始化 JSON 时，先移除顶层 `http` 字段。
 文本供应商和云端 STT/TTS 在各自配置区直接填写 API Key，明文保存在 Orchestrator 配置中，不再读取凭证环境变量。
 
 ## 当前交互
 
-- 对话是主视觉区，默认展示全局对话历史；执行任务、ACP 记录、问题、工具与 ACP 会话收纳于“更多”。
+- 对话是主视觉区，默认展示全局对话历史；执行任务、Agent 调用记录和主模型工具调用收纳于“更多”。
 - 底部输入区右侧提供语音切换、业务回复模型选择和发送。快捷选择仅更新 `models.overrides.reply`，可恢复跟随默认模型，不改变其他用途选择。
 - 持续语音开启成功后，输入区切为聆听状态栏，窗口边缘出现流动光效；切回键盘或语音通道关闭后恢复原草稿。系统要求减少动态效果时，边缘保持静态。
 - 聆听栏的“按住暂停收音”支持鼠标、触控及空格／Enter 键。按住时丢弃暂停期间新采集的音频，保留暂停前待上传的 PCM，并保持通道、心跳、播放和 Orchestrator 中尚未提交的语音段；松开、失焦或页面隐藏后恢复。暂停期间不上传静音帧，因此不会累积 VAD 停顿时间；此前已采集的音频仍可继续处理。
 - 右上角进入设置，左侧目录只负责滚动到右侧连续配置区的目标位置；底部统一保存并应用。
-- 本地路径使用系统选择器：工作区选择文件夹，SenseVoice 模型、词表与手动连接的 ACP 程序选择文件。路径只读；取消选择保留原值，选择后点击“保存并应用”才生效。设置页自动检测本机的 Claude ACP、Codex ACP、Gemini CLI 和 OpenCode。内置 Agent 以卡片显示检测和选择状态。在「+连接 Agent」中填写自定义程序，保存后显示可删除的卡片。用「默认」指定首选 Agent。Agent 无法连接时自动切换；认证拒绝、任务及工具错误由当前 Agent 报告。各 Agent 的进程与会话共用 Furica 的生效工作区。
+- 本地路径使用系统选择器：工作区选择文件夹，SenseVoice 模型、词表与手动连接的 ACP 程序选择文件。路径只读；取消选择保留原值，选择后点击“保存并应用”才生效。设置页自动检测本机的 Claude ACP、Codex ACP、Gemini CLI 和 OpenCode。内置 Agent 以卡片显示检测和选择状态。在「+连接 Agent」中填写自定义程序，保存后显示可删除的卡片。用「默认」指定首选 Agent。Agent 无法连接时自动切换；认证拒绝、任务及工具错误由当前 Agent 报告。各 Agent 的进程与单次运行共用 Furica 的生效工作区。
 - 只读浏览全局消息历史，输入由 Orchestrator 按标签调度。
-- 对话、ACP 执行记录、问题、工具调用、ACP 会话分页查询，每页 50 条。
-- 独立的“执行任务”页查询 Orchestrator 全局任务，包含标签判别、回复、识别和合成；每页 50 条，不要求先选择话题。
+- 对话、Agent 调用记录、工具调用默认定位到最新记录；向上滚动会按批补入更早的记录。
+- 独立的“执行任务”页查询 Orchestrator 全局任务，包含标签判别、回复、识别和合成；最新任务在上，向下滚动继续加载。
 - 查看任务公开结果或错误；对执行中的目标任务取消或提交 Steering 补充指令。终态和缓存淘汰后仍可查询持久化记录，控制结果以 Orchestrator 为准。
-- 文字输入、按任务区分的实时回复预览、全局打断回复；⌘ Enter 发送，系统应用菜单支持退出。输入等待期间仍可查询和打断，继续编辑的新草稿不会被前一次发送清空。
+- 键盘与语音转写共用对话中的用户消息；流式回复在原气泡内更新并衔接历史记录。支持全局打断回复；⌘ Enter 发送，系统应用菜单支持退出。输入等待期间仍可查询和打断，继续编辑的新草稿不会被前一次发送清空。
 - 持续语音开关；权限在用户开启语音时请求，不在启动时采集。
 - 保存配置并应用、重新加载、查看已生效配置。配置切换允许中断当前工作。
 
-ACP 执行记录与 Executor 调度任务分别显示。普通输入的标签集合与 main 一致时插队，其余输入按到达顺序执行。任务页向 main 提交的补充指令使用相同的标签判别和排队规则。
+Agent 调用记录展示实际 Agent、任务标签与 `sessionId`。展开详情时通过 ACP 读取，收起后释放详情。普通输入的标签集合与 main 一致时插队，其余输入按到达顺序执行。任务页向 main 提交的补充指令使用相同的标签判别和排队规则。
 本阶段使用单窗口与系统默认设备；不提供托盘、全局快捷键、系统通知、设备选择或自动恢复语音。
 应用未签名或公证；分发签名由部署环境配置。
 
@@ -78,7 +78,7 @@ AVAudioPlayerNode 使用 `.dataPlayedBack` 回调，按条目与 content_index �
 `src-tauri/src/application` 按历史查询、任务操作、配置、语音和生命周期拆分用例，
 `src-tauri/src/platform/macos` 封装平台音频与系统文件选择器。`ui/application` 组织历史、任务和配置交互，
 `ui/infrastructure` 接入 Tauri IPC 与 DOM；`ui/app.js` 协调页面与实时事件。
-不新增业务领域模型或业务 DTO，复用 OrchestratorConfig、Session、TaskSnapshot、PlaybackChunk、
+不新增业务领域模型或业务 DTO，复用 OrchestratorConfig、Message、TaskSnapshot、PlaybackChunk、
 PlaybackPosition 和既有 Orchestrator JSON 查询契约。资源对象沿用 ShellState 与 MacAudio：
 
 - ShellState 持有 Orchestrator、语音任务、生命周期取消信号及资源操作锁。只有语音设备、配置替换和退出共用此锁；输入、查询、打断与任务控制的并发由 Orchestrator 管理。
@@ -107,7 +107,7 @@ Shell 自动验证覆盖 IPC 任务查询、公开结果投影、持久化回退
 实现参考：[Tauri command](https://v2.tauri.app/develop/calling-rust/)、
 [macOS Voice Processing](https://developer.apple.com/documentation/avfaudio/avaudioionode/setvoiceprocessingenabled(_:))。
 
-正常交互无需选择话题：文本与语音输入统一交给 Orchestrator Router。历史使用全局分页，用户可以直接浏览消息和 ACP 执行记录。
+正常交互无需选择话题：文本与语音输入统一交给 Orchestrator Router。历史使用全局连续滚动列表，用户可以直接浏览消息和 ACP 执行记录。
 
 ## 配置校验
 

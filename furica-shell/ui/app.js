@@ -1,7 +1,8 @@
 import { call, listen } from "./infrastructure/orchestrator.js";
 import { $ } from "./infrastructure/dom.js";
-import { resetRecords, turnHistoryPage, historyControls, refreshRecords } from "./application/history.js";
-import { initTasks, refreshTasks, taskControls } from "./application/tasks.js";
+import { resetRecords, requestOlderRecords, updateLatestControl, refreshRecords } from "./application/history.js";
+import { appendReply, finishReply, clearReplies } from "./application/live-replies.js";
+import { initTasks, refreshTasks, taskControls, requestMoreTasks } from "./application/tasks.js";
 import { initConfiguration, refreshReplyModel, replyModelControls } from "./application/configuration.js";
 
 let resource = "messages", health = {}, busy = false, sending = false;
@@ -9,10 +10,22 @@ let refreshTimer, refreshPromise, refreshAgain = false;
 let pauseHeld = false, paused = false, pausePointer = null;
 let pauseRequest = Promise.resolve();
 let pauseRevision = 0;
-const transcripts = new Map();
+
 let outputGeneration = 0;
-const fail = (error) => { $("error").textContent = String(error); $("error").hidden = false; };
+const fail = (error) => { $("error").textContent = error?.message ?? String(error); $("error").hidden = false; };
 const clearError = () => { $("error").hidden = true; };
+const pages = {
+  messages: ["对话", "正在读取对话…", "无法读取对话。"],
+  tasks: ["执行任务", "正在读取任务…", "无法读取任务。"],
+  runs: ["Agent 调用", "正在读取 Agent 调用…", "无法读取 Agent 调用。"],
+  "tool-calls": ["工具调用", "正在读取工具调用…", "无法读取工具调用。"],
+};
+const sendShortcut = /Mac|iPhone|iPad/.test(window.navigator?.platform ?? "") ? "⌘ + Enter 发送" : "Ctrl + Enter 发送";
+
+function workspaceFeedback(text) {
+  const feedback = $("workspace-feedback");
+  if (feedback.textContent !== text) feedback.textContent = text;
+}
 
 function controls() {
   const voice = Boolean(health.voice_channel_id);
@@ -33,15 +46,13 @@ function controls() {
   $("voice").title = voice ? "关闭语音并切回键盘" : health.voice_available ? "切换为语音输入" : "请先在设置中启用文本模型与语音识别";
   $("voice").disabled = busy || (!voice && (!health.ready || !health.voice_available));
   $("voice-heading").textContent = paused ? "收音已暂停" : "正在聆听";
-  $("voice-status").textContent = voice ? paused ? "松开后继续这段话" : "说完即可，自动识别" : "";
+  $("voice-status").textContent = voice ? paused ? "松开后继续收音" : "停顿后自动识别" : "";
   $("voice-pause").disabled = !voice || (busy && !pauseHeld);
   $("voice-pause").setAttribute("aria-pressed", String(paused));
   $("voice-panel").dataset.paused = String(paused);
-  $("composer-hint").textContent = voice ? "持续语音已开启" : "⌘ Enter 发送";
-  $("title").textContent = resource === "tasks" ? "执行任务" : "对话";
-  $("resource-description").textContent = resource === "messages" ? "输入消息，Furica 自动组织上下文" : resource === "tasks" ? "查看进度、补充指令或取消任务" : Array.from($("tabs").children).find((b) => b.dataset.resource === resource)?.textContent || "";
+  $("composer-hint").textContent = voice || !health.ready ? "" : health.text_available ? sendShortcut : "请在设置中选择默认文本模型";
   replyModelControls(busy, health.ready);
-  historyControls(busy); taskControls(busy, health.ready);
+  taskControls(busy, health.ready);
   for (const id of ["config-save", "config-reload", "config-active"]) $(id).disabled = busy;
 }
 
@@ -54,10 +65,17 @@ async function action(fn) {
 
 function showResource(value) {
   resource = value; resetRecords();
+  $("conversation").dataset.resource = value;
   $("history-view").hidden = value === "tasks";
   $("tasks-view").hidden = value !== "tasks";
-  for (const button of $("tabs").children) button.setAttribute("aria-current", button.dataset.resource === value ? "page" : "false");
-  $("more-menu").open = false;
+  for (const button of $("tabs").children) {
+    const selected = button.dataset.resource === value;
+    button.setAttribute("aria-current", selected ? "page" : "false");
+  }
+  $("title").textContent = pages[value][0];
+  workspaceFeedback(pages[value][1]);
+  if ($("menu-toggle").getAttribute("aria-expanded") === "true") $("menu-toggle").focus();
+  setMenuOpen(false);
 }
 
 function showSettings(open) {
@@ -65,6 +83,18 @@ function showSettings(open) {
   $("conversation").hidden = open;
   $("workspace").dataset.view = open ? "settings" : "conversation";
   $("settings").setAttribute("aria-pressed", String(open));
+}
+
+async function refreshWorkspace() {
+  if ($("conversation").hidden) return;
+  const current = resource;
+  try {
+    if (current === "tasks") await refreshTasks();
+    else await refreshRecords(current);
+    if (resource === current) workspaceFeedback("");
+  } catch {
+    if (resource === current) workspaceFeedback(`${pages[current][2]}点击右上角刷新重试。`);
+  }
 }
 
 async function refresh() {
@@ -76,11 +106,11 @@ async function refresh() {
       health = await call("health");
       outputGeneration = Math.max(outputGeneration, health.playback_generation || 0);
       if (revision === pauseRevision) paused = Boolean(health.voice_input_paused);
-      $("health").textContent = health.updating ? "正在应用配置…" : `${health.ready ? "就绪" : "未就绪"} · 存储 ${health.storage || "未知"}`;
+      const status = health.updating ? "正在应用设置…" : health.storage === "failed" ? "记录存储异常" : health.ready ? "已就绪" : "服务未就绪";
+      if ($("health").textContent !== status) $("health").textContent = status;
+      $("health").dataset.ready = String(Boolean(health.ready && !health.updating));
       controls();
-      await refreshReplyModel();
-      if (resource === "tasks") await refreshTasks();
-      else await refreshRecords(resource);
+      await Promise.all([refreshReplyModel().catch(fail), refreshWorkspace()]);
       controls();
     } while (refreshAgain);
   })();
@@ -103,7 +133,7 @@ $("composer").onsubmit = async (event) => {
   finally { sending = false; scheduleRefresh(); controls(); }
 };
 $("input").onkeydown = (event) => {
-  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); $("composer").requestSubmit(); }
+  if (!event.isComposing && (event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); $("composer").requestSubmit(); }
 };
 $("interrupt").onclick = () => action(() => call("interrupt"));
 $("voice").onclick = () => action(() => call(health.voice_channel_id ? "voice_stop" : "voice_start"));
@@ -144,46 +174,54 @@ window.addEventListener("blur", releaseInput);
 document.addEventListener("visibilitychange", () => { if (document.hidden) releaseInput(); });
 $("refresh").onclick = () => action(async () => {});
 $("home").onclick = (event) => { event.preventDefault(); showSettings(false); return action(async () => showResource("messages")); };
-document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape") return;
-  if ($("more-menu").open) { $("more-menu").open = false; $("more-menu").querySelector("summary").focus(); }
-});
-document.addEventListener("click", (event) => { if (!$("more-menu").contains(event.target)) $("more-menu").open = false; });
-for (const button of $("tabs").children) button.onclick = () => action(async () => showResource(button.dataset.resource));
-for (const [direction, delta] of [["prev", -1], ["next", 1]]) {
-  $(`records-${direction}`).onclick = () => action(async () => turnHistoryPage(delta));
+function setMenuOpen(open) {
+  $("menu-toggle").setAttribute("aria-expanded", String(open));
 }
+$("menu-toggle").onclick = () => setMenuOpen($("menu-toggle").getAttribute("aria-expanded") !== "true");
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && $("menu-toggle").getAttribute("aria-expanded") === "true") {
+    setMenuOpen(false);
+    $("menu-toggle").focus();
+  }
+});
+document.addEventListener("click", (event) => { if (!$("more-menu").contains(event.target)) setMenuOpen(false); });
+for (const button of $("tabs").children) button.onclick = () => action(async () => showResource(button.dataset.resource));
+$("latest-record").onclick = () => {
+  const list = $("record-scroll");
+  list.scrollTop = list.scrollHeight;
+  list.focus({ preventScroll: true });
+  updateLatestControl();
+};
+$("record-scroll").onscroll = () => {
+  updateLatestControl();
+  if (resource !== "tasks" && requestOlderRecords()) return refresh().catch(fail);
+};
+$("tasks-list").onscroll = () => {
+  if (resource === "tasks" && requestMoreTasks()) return refresh().catch(fail);
+};
 $("steering-input").oninput = controls;
 initTasks(action); initConfiguration(action, showSettings);
-
-function transcript(payload) {
-  if (!payload.user && (payload.generation ?? 0) < outputGeneration) return;
-  if (!payload.user) outputGeneration = Math.max(outputGeneration, payload.generation || 0);
-  const key = payload.user ? "user" : payload.task_id && `${payload.task_id}:${payload.generation ?? 0}`;
-  if (!key) return;
-  // These are Orchestrator transcript records, bounded to recent previews; full results
-  // remain available through task/history queries after event loss or resync.
-  const previous = transcripts.get(key);
-  transcripts.set(key, previous && !payload.final_chunk && !payload.snapshot
-    ? { ...payload, text: previous.text + payload.text } : payload);
-  while (transcripts.size > 20) transcripts.delete(transcripts.keys().next().value);
-  $("transcript").replaceChildren();
-  for (const record of transcripts.values()) {
-    const line = document.createElement("p");
-    line.textContent = `${record.user ? "你" : `Furica · ${record.task_id.slice(0, 8)}`}：${record.text}`;
-    $("transcript").append(line);
-  }
-}
 
 (async () => {
   await listen("shell-error", fail);
   await listen("orchestrator-event", (payload) => {
     if (payload.kind === "output_interrupted") outputGeneration = Math.max(outputGeneration, payload.generation || 0);
-    if (payload.kind === "transcript") transcript(payload);
-    if (payload.kind === "configuration_changed" && payload.applied) { transcripts.clear(); $("transcript").replaceChildren(); }
-    if (payload.kind === "error") fail([payload.code, payload.message].filter(Boolean).join(": ") || "操作失败");
-    scheduleRefresh();
+    // Accepted keyboard and voice input already exist in ordinary message history.
+    if (payload.kind === "transcript" && !payload.user && (payload.generation === undefined || payload.generation >= outputGeneration)) {
+      outputGeneration = Math.max(outputGeneration, payload.generation ?? 0);
+      if (payload.message_id) {
+        if (payload.task_id) finishReply(payload.task_id);
+        $("reply-announcement").textContent = "Furica 已回复。";
+      }
+      else appendReply(payload);
+    }
+    if (payload.kind === "task_state" && ["Completed", "Failed", "Cancelled"].includes(payload.state)) finishReply(payload.task_id);
+    if (payload.kind === "resync" || (payload.kind === "configuration_changed" && payload.applied)) clearReplies();
+    if (payload.kind === "error") fail([payload.message, payload.code].filter(Boolean).join(" · ") || "操作失败，请重试。");
+    if (["resync", "storage", "configuration_changed", "voice_closed", "journal_changed", "output_interrupted"].includes(payload.kind)
+        || (payload.kind === "task_state" && (resource === "tasks" || payload.state !== "Running"))
+        || (payload.kind === "transcript" && payload.message_id)) scheduleRefresh();
   });
-  showResource("messages"); controls(); await refresh();
-  setInterval(scheduleRefresh, 2000);
+  showResource("messages"); controls();
+  await refresh();
 })().catch(fail);

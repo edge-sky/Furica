@@ -9,9 +9,9 @@
   <header class="app-header">
     <div class="brand-group">
       <a class="brand" href="#" id="home" aria-label="Furica 对话"><img class="brand-mark" src="furica.svg" width="32" height="32" alt=""><h1>Furica</h1></a>
-      <span id="health" role="status">正在启动…</span>
     </div>
     <div class="header-actions">
+      <span id="health" role="status">正在启动…</span>
       <button id="refresh" class="icon-button" type="button" aria-label="刷新状态与记录" title="刷新"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 7a7 7 0 0 1 11.8-1L20 9M4 15l2.1 3A7 7 0 0 0 17.9 17"/></svg></button>
       <button id="settings" class="text-button" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 3-.6 2.2-2 .9-2-.6-2 3.5L4 10.5v2L2.4 14l2 3.5 2-.6 2 .9L9 20h4l.6-2.2 2-.9 2 .6 2-3.5-1.6-1.5v-2L19.6 9l-2-3.5-2 .6-2-.9L13 3Z"/><circle cx="11" cy="11.5" r="3"/></svg>设置</button>
     </div>
@@ -19,25 +19,50 @@
   <div id="error" role="alert" hidden></div>
   <main id="workspace" data-view="conversation">
     <section id="conversation" aria-label="对话">
-      <div class="conversation-heading">
-        <div><h2 id="title">对话</h2><p id="resource-description">输入消息，Furica 自动组织上下文</p></div>
-        <details id="more-menu" class="more-menu"><summary>更多<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></summary><nav id="tabs" aria-label="记录与任务"><button data-resource="messages" aria-current="page">对话历史</button><button data-resource="tasks">执行任务</button><button data-resource="runs">ACP 执行记录</button><button data-resource="questions">问题</button><button data-resource="tool-calls">工具</button><button data-resource="acp-sessions">ACP 会话</button></nav></details>
+      <div id="more-menu" class="resource-nav">
+        <p class="nav-heading">工作区</p>
+        <button id="menu-toggle" type="button" aria-expanded="false" aria-controls="tabs">更多<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></button>
+        <nav id="tabs" aria-label="记录与任务">
+          <button data-resource="messages" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-8L5 21v-3.5H4a2 2 0 0 1-2-2v-8a3 3 0 0 1 3-3Z"/><path d="M7 9h10m-10 4h6"/></svg>对话</button>
+          <button data-resource="tasks"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12 3 3 5-6"/></svg>执行任务</button>
+          <button data-resource="runs"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4zM7 9l3 3-3 3m6 0h4"/></svg>Agent 调用</button>
+          <button data-resource="tool-calls"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 5a5 5 0 0 0-6 6l-5 5a2.2 2.2 0 0 0 3 3l5-5a5 5 0 0 0 7-6l-3 3-3-3 3-3Z"/></svg>工具调用</button>
+        </nav>
       </div>
-      <div id="history-view"><div id="records" aria-live="polite"></div><div id="records-pager" class="pager" hidden><button id="records-prev">上一页</button><span id="records-page"></span><button id="records-next">下一页</button></div></div>
-      <div id="tasks-view" hidden>
-        <div id="tasks-list" aria-label="执行任务列表"></div><div class="pager"><button id="tasks-prev">上一页</button><span id="tasks-page"></span><button id="tasks-next">下一页</button></div>
-        <div id="task-detail" hidden><strong id="task-title"></strong><pre id="task-result"></pre><button id="task-cancel" type="button">取消此任务</button><form id="steering"><label for="steering-input">补充指令</label><textarea id="steering-input" rows="2" placeholder="为此任务补充信息或要求"></textarea><button id="task-steer" type="submit">提交补充指令</button></form><p id="task-feedback" role="status"></p></div>
-      </div>
-      <div id="transcript" aria-live="polite" aria-label="当前交互"></div>
-      <form id="composer">
-        <div class="composer-surface">
-          <div id="text-entry"><textarea id="input" rows="2" placeholder="发消息给 Furica…" aria-label="消息"></textarea></div>
-          <div id="voice-panel" hidden><span class="listening-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><div><strong id="voice-heading">正在聆听</strong><span id="voice-status" role="status"></span></div><button id="voice-pause" type="button" aria-pressed="false">按住暂停收音</button></div>
-          <button id="voice" class="icon-button voice-switch" type="button" aria-label="切换为语音输入" title="切换为语音输入"><svg class="mic-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v3m-4 0h8"/></svg><svg class="keyboard-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h0m4 0h0m4 0h0m4 0h0M6 12h0m4 0h0m4 0h0m4 0h0M7 16h10"/></svg></button>
-          <div class="composer-actions"><label class="reply-model"><span class="sr-only">业务回复模型</span><select id="reply-model" aria-label="业务回复模型" title="仅切换业务回复模型"><option value="">正在读取模型…</option></select></label><button id="send" class="primary send-button" type="submit"><span id="send-label">发送</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button></div>
+      <div class="thread-pane">
+        <div class="conversation-heading">
+          <h2 id="title">对话</h2>
+          <p id="workspace-feedback" role="status">正在读取对话…</p>
         </div>
-        <div class="composer-footer"><span id="composer-hint">⌘ Enter 发送</span><button id="interrupt" class="text-button" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>打断回复</button></div>
-      </form>
+        <div id="history-view">
+          <div id="record-scroll" tabindex="0" role="region" aria-labelledby="title">
+            <div id="records"></div>
+            <div id="pending-replies"></div>
+          </div>
+          <span id="reply-announcement" class="sr-only" role="status"></span>
+          <button id="latest-record" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14m-6-6 6 6 6-6"/></svg>回到最新</button>
+        </div>
+        <div id="tasks-view" hidden>
+          <div id="tasks-empty" class="empty-conversation" hidden><strong>还没有执行任务</strong><p>Furica 处理消息或在后台工作时，任务会显示在这里。</p></div>
+          <div id="tasks-list" tabindex="0" role="region" aria-label="执行任务列表"></div>
+          <section id="task-detail" aria-labelledby="task-title" hidden>
+            <h3 id="task-title"></h3><p id="task-state" class="record-meta"></p>
+            <div id="task-result" class="detail-text"></div>
+            <details class="diagnostic"><summary>任务 ID</summary><pre id="task-identity"></pre></details>
+            <form id="steering"><label for="steering-input">补充指令</label><textarea id="steering-input" rows="2" placeholder="补充信息或调整要求"></textarea><button id="task-steer" type="submit">提交</button></form>
+            <button id="task-cancel" type="button">取消任务</button><p id="task-feedback" role="status"></p>
+          </section>
+        </div>
+        <form id="composer">
+          <div class="composer-surface">
+            <div id="text-entry"><textarea id="input" rows="2" placeholder="发消息给 Furica…" aria-label="消息"></textarea></div>
+            <div id="voice-panel" hidden><span class="listening-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><div><strong id="voice-heading">正在聆听</strong><span id="voice-status" role="status"></span></div><button id="voice-pause" type="button" aria-pressed="false">按住暂停收音</button></div>
+            <button id="voice" class="icon-button voice-switch" type="button" aria-label="切换为语音输入" title="切换为语音输入"><svg class="mic-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v3m-4 0h8"/></svg><svg class="keyboard-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h0m4 0h0m4 0h0m4 0h0M6 12h0m4 0h0m4 0h0m4 0h0M7 16h10"/></svg></button>
+            <div class="composer-actions"><label class="reply-model"><span class="sr-only">业务回复模型</span><select id="reply-model" aria-label="业务回复模型" title="仅切换业务回复模型"><option value="">正在读取模型…</option></select></label><button id="send" class="primary send-button" type="submit"><span id="send-label">发送</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button></div>
+          </div>
+          <div class="composer-footer"><span id="composer-hint"></span><button id="interrupt" class="text-button" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>打断回复</button></div>
+        </form>
+      </div>
     </section>
     <section id="configuration" hidden aria-label="设置">
       <nav class="settings-nav" aria-label="设置目录"><button id="config-close" class="text-button" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5m6-6-6 6 6 6"/></svg>返回对话</button><h2>设置</h2><a href="#settings-providers">文本供应商</a><a href="#settings-models">模型选择</a><a href="#settings-speech">语音能力</a><a href="#settings-runtime">运行配置</a></nav>

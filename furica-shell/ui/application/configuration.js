@@ -4,7 +4,7 @@ import { $ } from "../infrastructure/dom.js";
 import { selectLocalPath } from "../infrastructure/files.js";
 import { providerPresets } from "../domain/configuration/provider-presets.js";
 
-const purposes = { reply: "业务回复", route: "消息标签判别" };
+const purposes = { reply: "业务回复", route: "消息路由与标签" };
 const protocols = { openai_compatible: "Chat Completions", openai_responses: "Responses", anthropic: "Anthropic Messages" };
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const node = (tag, text) => { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; return n; };
@@ -45,8 +45,10 @@ export async function refreshReplyModel() {
   for (const provider of models?.providers ?? []) for (const model of provider.models) {
     choices.push([refValue({ provider: provider.id, model: model.id }), `${provider.name} / ${model.id}`]);
   }
-  $("reply-model").replaceChildren(...choices.map(([value, label]) => { const option = node("option", label); option.value = value; return option; }));
-  $("reply-model").value = refValue(models?.overrides?.reply);
+  const menu = $("reply-model");
+  menu.replaceChildren(...choices.map(([value, label]) => { const option = node("option", label); option.value = value; return option; }));
+  menu.value = refValue(models?.overrides?.reply);
+  menu.title = choices.find(([value]) => value === menu.value)?.[1] ?? choices[0][1];
 }
 
 export function initConfiguration(action, showSettings) {

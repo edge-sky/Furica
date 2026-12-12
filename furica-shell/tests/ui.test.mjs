@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createContext, SourceTextModule } from "node:vm";
@@ -10,7 +11,19 @@ import { createContext, SourceTextModule } from "node:vm";
 class Element {
   children = []; attributes = {}; value = ""; disabled = false; hidden = false;
   textContent = ""; scrollTop = 0; scrollHeight = 0; clientHeight = 0; dataset = {};
-  append(...nodes) { this.children.push(...nodes); }
+  append(...nodes) { for (const node of nodes) this.insertBefore(node, null); }
+  prepend(...nodes) { for (const node of nodes.reverse()) this.insertBefore(node, this.children[0]); }
+  insertBefore(node, before) {
+    node.remove?.();
+    node.parentNode = this;
+    this.children.splice(before ? this.children.indexOf(before) : this.children.length, 0, node);
+  }
+  remove() {
+    if (this.parentNode) this.parentNode.children.splice(this.parentNode.children.indexOf(this), 1);
+    this.parentNode = null;
+  }
+  replaceWith(node) { this.parentNode.insertBefore(node, this); this.remove(); }
+  getBoundingClientRect() { return { top: 0, bottom: 1 }; }
   replaceChildren(...nodes) { this.children = nodes; this.textContent = ""; }
   setAttribute(key, value) { this.attributes[key] = value; }
   getAttribute(key) { return this.attributes[key] ?? null; }
@@ -24,13 +37,14 @@ async function page(invoke, selectPath = () => null) {
   const elements = new Map([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => [m[1], new Element()]));
   for (const tag of html.matchAll(/<[^>]+\bid="([^"]+)"[^>]*>/g)) elements.get(tag[1]).hidden = /\bhidden\b/.test(tag[0]);
   elements.get("tabs").children = [...html.matchAll(/data-resource="([^"]+)"/g)].map((m) => Object.assign(new Element(), { dataset: { resource: m[1] } }));
-  const listeners = new Map(), calls = [], modules = new Map();
+  const listeners = new Map(), calls = [], modules = new Map(), timers = [];
   const context = createContext({
     crypto: webcrypto,
     document: {
       body: new Element(), addEventListener() {},
       getElementById: (id) => { assert.ok(elements.has(id), `Missing HTML element ${id}`); return elements.get(id); },
-      createElement: () => new Element(), createTextNode: (text) => ({ textContent: text }),
+      createElement: () => new Element(), createElementNS: () => new Element(),
+      createTextNode: (text) => ({ textContent: text }),
     },
     window: { addEventListener() {}, __TAURI__: {
       core: { invoke: async (command, payload) => {
@@ -47,11 +61,11 @@ async function page(invoke, selectPath = () => null) {
       } },
       event: { listen: async (name, fn) => listeners.set(name, fn) },
     } },
-    setTimeout: () => 1, setInterval: () => 1,
+    setTimeout: fn => timers.push(fn),
   });
   async function load(path) {
     if (modules.has(path)) return modules.get(path);
-    const module = new SourceTextModule(await readFile(path, "utf8"), { context, identifier: path });
+    const module = new SourceTextModule(readFileSync(path, "utf8"), { context, identifier: path });
     modules.set(path, module);
     await module.link((specifier, parent) => load(resolve(dirname(parent.identifier), specifier)));
     return module;
@@ -61,7 +75,8 @@ async function page(invoke, selectPath = () => null) {
   for (let i = 0; i < 30; ++i) await Promise.resolve();
   const get = (id) => elements.get(id);
   return {
-    get, calls,
+    get, calls, timers,
+    async flush() { for (const fn of timers.splice(0)) fn(); for (let i = 0; i < 40; i++) await Promise.resolve(); },
     tab: async (resource) => get("tabs").children.find((b) => b.dataset.resource === resource).onclick(),
     emit: (payload) => listeners.get("orchestrator-event")({ payload }),
     refresh: () => get("refresh").onclick(),
@@ -70,16 +85,62 @@ async function page(invoke, selectPath = () => null) {
 
 const event = () => ({ preventDefault() {} });
 
-test("global task pagination, targeted steering/cancel, and terminal controls", async () => {
+test("voice and typed input are shown once per stored message, even for identical text", async () => {
+  const items = [
+    { role: "User", state: "Complete", tags: ["项目A", "发布"], content: { text: "<b>你好</b>" } },
+    { role: "Assistant", state: "Streaming", content: { parts: [{ text: "第一行" }, { Text: "第二行" }] } },
+    { role: "Assistant", state: "Interrupted", content: { text: "部分回复" } },
+    { role: "System", state: "Complete", content: { text: "系统消息" } },
+    { role: "Tool", state: "Complete", content: { text: "工具结果" } },
+  ];
+  const ui = await page((op) => op === "messages" ? { items, total: items.length } : null);
+  await ui.refresh();
+  const bubbles = ui.get("records").children;
+  assert.deepEqual(bubbles.map((b) => b.dataset.role), ["user", "assistant", "assistant", "system", "tool"]);
+  assert.deepEqual(bubbles.map((b) => b.children[0].textContent), ["你 · #项目A · #发布", "Furica · 生成中", "Furica · 已打断", "系统", "工具"]);
+  assert.equal(bubbles[0].children[1].textContent, "<b>你好</b>");
+  assert.equal(bubbles[1].children[1].textContent, "第一行\n第二行");
+  ui.emit({ kind: "transcript", user: true, text: "口述内容", final_chunk: true });
+  assert.equal(ui.get("pending-replies").children.length, 0);
+  for (const [id, source] of [["voice-1", { UserVoice: {stt: null} }], ["text-1", "UserText"]]) {
+    items.push({ id, source, role: "User", state: "Complete", content: {text: "口述内容"} });
+  }
+  await ui.refresh();
+  await ui.refresh();
+  const repeated = ui.get("records").children.filter(row => row.children[1].textContent === "口述内容");
+  assert.equal(repeated.length, 2);
+  assert.ok(repeated.every(row => row.dataset.role === "user" && row.children[0].textContent === "你"));
+});
+
+test("newest history opens first, older batches prepend, and new messages append without gaps", async () => {
+  const rows = Array.from({length: 157}, (_, i) => ({ id: i, role: "User", content: {text: String(i)} }));
+  const ui = await page((op, {offset, limit}) => op === "messages"
+    ? { items: rows.slice(offset, offset + limit), total: rows.length } : null);
+  await ui.refresh();
+  const list = ui.get("records"), texts = () => list.children.map(row => row.children[1].textContent);
+  assert.deepEqual(texts(), rows.slice(-50).map(row => row.content.text));
+  const anchor = list.children[0];
+  await ui.get("record-scroll").onscroll();
+  assert.equal(list.children.length, 100);
+  assert.equal(list.children[50], anchor);
+  rows.push({id: 157, role: "Assistant", content: {text: "157"}});
+  await ui.refresh();
+  await ui.get("record-scroll").onscroll();
+  await ui.get("record-scroll").onscroll();
+  assert.deepEqual(texts(), rows.map(row => row.content.text));
+  assert.equal(ui.get("record-scroll").onscroll(), undefined);
+});
+
+test("scrolling appends older tasks and preserves targeted steering, cancel and terminal controls", async () => {
   let state = "Running";
   const ui = await page((op, args) => {
-    if (op === "tasks") return Array.from({ length: args.offset ? 1 : 51 }, (_, i) => ({ task_id: `task-${args.offset + i}`, purpose: "reply", session_id: null, state }));
+    if (op === "tasks") return Array.from({ length: args.offset ? 1 : 51 }, (_, i) => ({ task_id: `task-${args.offset + i}`, purpose: "reply", state }));
     if (op === "task") return { task_id: args.task_id, state, result: { text: "reply" }, error: null };
     return null;
   });
   await ui.tab("tasks");
   assert.equal(ui.get("tasks-list").children.length, 50);
-  assert.equal(ui.get("tasks-next").disabled, false);
+  assert.equal(ui.get("tasks-list").children[0].dataset.id, "task-0");
   await ui.get("tasks-list").children[0].onclick();
   assert.equal(ui.get("task-result").textContent, "reply");
   assert.equal(ui.get("task-cancel").disabled, false);
@@ -93,9 +154,11 @@ test("global task pagination, targeted steering/cancel, and terminal controls", 
   await ui.refresh();
   assert.equal(ui.get("task-cancel").disabled, true);
   assert.equal(ui.get("steering-input").disabled, true);
-  await ui.get("tasks-next").onclick();
-  assert.equal(ui.get("tasks-list").children.length, 1);
-  assert.equal(ui.get("tasks-next").disabled, true);
+  await ui.get("tasks-list").onscroll();
+  assert.equal(ui.get("tasks-list").children.length, 51);
+  assert.equal(ui.get("tasks-list").children[50].dataset.id, "task-50");
+  assert.equal(ui.get("tasks-list").children[0].getAttribute("aria-current"), "true");
+  assert.equal(ui.get("tasks-list").onscroll(), undefined);
   assert.ok(ui.calls.some((c) => c.operation === "tasks" && c.args.offset === 50));
 });
 
@@ -121,11 +184,35 @@ test("concurrent task previews stay separate and code-only errors stay readable"
   ui.emit({ kind: "transcript", task_id: "task-one", user: false, text: "one", final_chunk: false });
   ui.emit({ kind: "transcript", task_id: "task-two", user: false, text: "two", final_chunk: false });
   ui.emit({ kind: "transcript", task_id: "task-one", user: false, text: "one finished", final_chunk: true });
-  assert.equal(ui.get("transcript").children.length, 2);
-  assert.match(ui.get("transcript").children[0].textContent, /one finished/);
-  assert.match(ui.get("transcript").children[1].textContent, /two/);
+  assert.equal(ui.get("pending-replies").children.length, 2);
+  const [first, second] = ui.get("pending-replies").children;
+  assert.equal(first.dataset.role, "assistant");
+  assert.equal(first.children[0].textContent, "Furica");
+  assert.equal(first.children[1].textContent, "one finished");
+  assert.equal(second.children[1].textContent, "two");
   ui.emit({ kind: "error", code: "reply_failed" });
   assert.equal(ui.get("error").textContent, "reply_failed");
+});
+
+test("history takes over the streaming bubble by round ID and ignores delayed events", async () => {
+  const items = [];
+  const ui = await page(op => op === "messages" ? { items: [...items], total: items.length } : null);
+  const delta = {kind: "transcript", task_id: "reply", generation: 1, stream_id: "reply:0", text: "Hello"};
+  ui.emit(delta);
+  const bubble = ui.get("pending-replies").children[0];
+  items.push({id: "m1", role: "Assistant", source_message_id: "reply:0", content: {kind: "assistant", parts: [{ReasoningSummary: "notes"}, {Text: "Hello"}]}});
+  await ui.refresh();
+  assert.equal(ui.get("records").children[0], bubble);
+  assert.equal(bubble.children[1].textContent, "Hello");
+  ui.emit(delta);
+  ui.emit({...delta, message_id: "m1", snapshot: true, final_chunk: true});
+  assert.equal(ui.get("pending-replies").children.length, 0);
+  ui.emit({...delta, stream_id: "reply:1"});
+  assert.equal(ui.get("pending-replies").children.length, 1);
+  items.push({...items[0], id: "m2", source_message_id: "reply:1"});
+  await ui.refresh();
+  assert.equal(ui.get("records").children.length, 2);
+  assert.equal(ui.get("pending-replies").children.length, 0);
 });
 
 test("a truncated text snapshot replaces streamed deltas", async () => {
@@ -133,22 +220,24 @@ test("a truncated text snapshot replaces streamed deltas", async () => {
   const reply = { kind: "transcript", task_id: "partial", generation: 1, user: false, final_chunk: false };
   ui.emit({ ...reply, text: "first " });
   ui.emit({ ...reply, text: "first part", snapshot: true });
-  assert.equal(ui.get("transcript").children[0].textContent, "Furica · partial：first part");
+  const [label, body] = ui.get("pending-replies").children[0].children;
+  assert.equal(label.textContent, "Furica · 生成中");
+  assert.equal(body.textContent, "first part");
 });
 
 test("interruption freezes old text and accepts a new generation on the same primary task", async () => {
   const ui = await page(() => null);
   ui.emit({ kind: "transcript", task_id: "primary", generation: 1, user: false, text: "heard ", final_chunk: false });
   ui.emit({ kind: "transcript", task_id: "primary", generation: 1, user: false, text: "prefix", final_chunk: false });
-  assert.match(ui.get("transcript").children[0].textContent, /heard prefix/);
+  assert.equal(ui.get("pending-replies").children[0].children[1].textContent, "heard prefix");
   ui.emit({ kind: "output_interrupted", task_id: "primary", interrupted_generation: 1, generation: 2 });
   ui.emit({ kind: "transcript", task_id: "primary", generation: 1, user: false, text: "late text", final_chunk: false });
   ui.emit({ kind: "transcript", task_id: "primary", generation: 1, user: false, text: "late final", final_chunk: true });
-  assert.equal(ui.get("transcript").children.length, 1);
-  assert.match(ui.get("transcript").children[0].textContent, /heard prefix/);
+  assert.equal(ui.get("pending-replies").children.length, 1);
+  assert.equal(ui.get("pending-replies").children[0].children[1].textContent, "heard prefix");
   ui.emit({ kind: "transcript", task_id: "primary", generation: 3, user: false, text: "new answer", final_chunk: true });
-  assert.equal(ui.get("transcript").children.length, 2);
-  assert.match(ui.get("transcript").children[1].textContent, /new answer/);
+  assert.equal(ui.get("pending-replies").children.length, 2);
+  assert.equal(ui.get("pending-replies").children[1].children[1].textContent, "new answer");
 });
 
 function findElement(root, predicate) {
@@ -248,7 +337,7 @@ test("provider/model forms keep activation explicit and save default and purpose
   card = ui.get("model-providers").children[0];
   const rows = card.children.filter((e) => e.className === "model-row");
   edit(labelControl(rows[1], "模型 ID"), "fast");
-  choose(labelControl(ui.get("model-selections"), "消息标签判别"), JSON.stringify([providerId, "fast"]));
+  choose(labelControl(ui.get("model-selections"), "消息路由与标签"), JSON.stringify([providerId, "fast"]));
   await ui.get("config-save").onclick();
   assert.deepEqual(saved.models.default, { provider: providerId, model: "general" });
   assert.deepEqual(saved.models.overrides.route, { provider: providerId, model: "fast" });
@@ -592,4 +681,111 @@ test("known agents use status cards and the manual connection collapses after sa
   await ui.get("config-save").onclick();
   assert.equal(saved.acp_fallbacks.length, 1);
   assert.equal(card("custom"), undefined);
+});
+
+test("Agent details are fetched on demand for the selected invocation and cleared on collapse", async () => {
+  const row = { id: "run-one", agent_id: "worker", tags: ["发布"], sessionId: "remote-a", state: "completed" };
+  let loads = 0;
+  const ui = await page((op, args) => {
+    if (op === "runs") return { items: [row], total: 1 };
+    if (op === "agent_history") {
+      assert.equal(args.run_id, "run-one");
+      return [
+        { sessionUpdate: "agent_message_chunk", messageId: "message-one", content: { type: "text", text: "from agent " } },
+        { sessionUpdate: "agent_message_chunk", messageId: "message-one", content: { type: "text", text: String(++loads) } },
+        { sessionUpdate: "tool_call_update", status: "completed" },
+      ];
+    }
+  });
+  await ui.tab("runs");
+  await ui.refresh();
+  const [header, metadata, button, details, raw] = ui.get("records").children[0].children;
+  assert.match(header.textContent, /#发布/);
+  assert.equal(metadata.children[0].textContent, "已完成");
+  assert.match(raw.children[1].textContent, /remote-a/);
+  assert.equal(loads, 0);
+  await button.onclick();
+  assert.equal(details.children[0].children[1].textContent, "from agent 1");
+  assert.equal(details.children[1].children[0].textContent, "Agent 事件详情");
+  row.updated_at_ms = 1796500000000;
+  await ui.refresh();
+  assert.equal(ui.get("records").children[0].children[3], details);
+  assert.equal(details.hidden, false);
+  await button.onclick();
+  assert.equal(details.hidden, true);
+  assert.equal(details.children.length, 0);
+  await button.onclick();
+  assert.equal(details.children[0].children[1].textContent, "from agent 2");
+});
+
+test("stored replies preserve literal text, code, and expandable structured parts", async () => {
+  const items = [{
+    role: "Assistant", state: "Complete", content: { kind: "assistant", parts: [
+      { Text: "示例\n\n```html\n" }, { Text: "<em>文字</em>\n```\n\n结束" },
+      { ToolCall: { name: "lookup", arguments: { id: 0 } } }, { ReasoningSummary: "核对结果" },
+    ] },
+  }, {
+    role: "Assistant", state: "Interrupted", content: { text: "未闭合示例\n```js\nconst answer = 42;" },
+  }];
+  const ui = await page(op => op === "messages" ? { items, total: items.length } : null);
+  await ui.refresh();
+  const [reply, interrupted] = ui.get("records").children;
+  const [intro, code, ending, tool, summary] = reply.children[1].children;
+  assert.equal(intro.textContent, "示例");
+  assert.equal(code.children[0].textContent, "<em>文字</em>");
+  assert.equal(ending.textContent, "结束");
+  assert.equal(tool.children[0].textContent, "调用工具 · lookup");
+  assert.match(tool.children[1].textContent, /"id": 0/);
+  assert.equal(summary.children[1].textContent, "核对结果");
+  assert.equal(interrupted.children[1].textContent, items[1].content.text);
+});
+
+test("tool records keep the last successful read and preserve expanded diagnostics on refresh", async () => {
+  let unavailable = false;
+  const tool = { id: "call-1", title: "查找文件", name: "search", state: "Running", input: false, output: null };
+  const ui = await page(op => {
+    if (op !== "tool-calls") return null;
+    if (unavailable) throw new Error("temporarily unavailable");
+    return { items: [tool], total: 1 };
+  });
+  await ui.tab("tool-calls");
+  const [article] = ui.get("records").children;
+  const [heading, metadata, input] = article.children;
+  assert.equal(heading.textContent, "查找文件");
+  assert.equal(metadata.children[0].textContent, "执行中");
+  assert.equal(input.children[1].textContent, "false");
+  input.open = true;
+  unavailable = true;
+  await ui.refresh();
+  assert.match(ui.get("workspace-feedback").textContent, /无法读取工具调用/);
+  assert.equal(ui.get("records").children[0], article);
+  unavailable = false; tool.state = "Completed"; tool.output = 0;
+  await ui.refresh();
+  assert.equal(ui.get("workspace-feedback").textContent, "");
+  assert.equal(article.children[2].open, true);
+  assert.equal(article.children[3].children[1].textContent, "0");
+});
+
+test("Router changes coalesce, stream fragments do not refresh, and output appears once after resync", async () => {
+  const items = [];
+  const ui = await page(op => {
+    if (op === "messages") return { items, total: items.length };
+    if (op === "health") return {playback_generation: 4};
+  });
+  assert.equal(ui.timers.length, 0);
+  ui.emit({kind:"transcript", task_id:"stream", generation:4, text:"a", final_chunk:false});
+  ui.emit({kind:"task_progress",task_id:"agent"});
+  assert.equal(ui.timers.length, 0);
+  items.push({id:"direct",role:"System",state:"Complete",content:{kind:"system",text:"public result"}});
+  ui.emit({kind:"journal_changed"});
+  ui.emit({kind:"transcript",message_id:"direct",text:"public result",user:false,final_chunk:true});
+  assert.equal(ui.timers.length,1);
+  await ui.flush();
+  assert.equal(ui.get("records").children[0].children[1].textContent,"public result");
+  assert.equal(ui.get("pending-replies").children.length,1);
+  ui.emit({kind:"resync"});
+  await ui.flush();
+  assert.equal(ui.get("pending-replies").children.length,0);
+  assert.equal(ui.get("records").children.length,1);
+  assert.equal(ui.timers.length,0);
 });
