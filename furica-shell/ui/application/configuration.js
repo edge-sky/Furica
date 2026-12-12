@@ -9,6 +9,30 @@ const protocols = { openai_compatible: "Chat Completions", openai_responses: "Re
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const node = (tag, text) => { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; return n; };
 const button = (text, action) => { const n = node("button", text); n.type = "button"; n.onclick = action; return n; };
+function maskSecret(value) {
+  if (!value) return "";
+  const characters = Array.from(value);
+  if (characters.length <= 4) return "********";
+  const edge = Math.min(3, Math.floor((characters.length - 2) / 2));
+  return `${characters.slice(0, edge).join("")}********${characters.slice(-edge).join("")}`;
+}
+
+function eyeIcon() {
+  const ns = "http://www.w3.org/2000/svg";
+  const icon = document.createElementNS(ns, "svg");
+  icon.setAttribute("aria-hidden", "true");
+  icon.setAttribute("viewBox", "0 0 24 24");
+  const outline = document.createElementNS(ns, "path");
+  outline.setAttribute("d", "M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z");
+  const pupil = document.createElementNS(ns, "circle");
+  pupil.setAttribute("cx", "12"); pupil.setAttribute("cy", "12"); pupil.setAttribute("r", "2.5");
+  const slash = document.createElementNS(ns, "path");
+  slash.setAttribute("class", "eye-slash");
+  slash.setAttribute("d", "M4 4l16 16");
+  icon.append(outline, pupil, slash);
+  return icon;
+}
+
 function input(label, value, change, type = "text") {
   const wrapper = node("label", label), control = node("input");
   control.type = type;
@@ -89,6 +113,37 @@ export function initConfiguration(action, showSettings) {
   }
   function field(path, label, value, change, type = "text", required = false) {
     return bind(path, input(label, value, change, type), required ? missing(label) : undefined);
+  }
+  function apiKeyField(path, value, change) {
+    const label = "API Key";
+    let draft = value ?? "";
+    let revealed = false;
+    const wrapper = node("div"), field = input(label, "", next => {
+      if (revealed) { draft = next; change(next); }
+    });
+    const control = field.children[0];
+    control.autocomplete = "off";
+    control.spellcheck = false;
+    const toggle = button("", () => {
+      revealed = !revealed;
+      update();
+      if (revealed) control.focus();
+    });
+    toggle.className = "icon-button secret-toggle";
+    toggle.append(eyeIcon());
+    function update() {
+      control.value = revealed ? draft : maskSecret(draft);
+      control.readOnly = !revealed;
+      control.placeholder = revealed ? "输入 API Key" : "点击右侧图标填写";
+      const action = revealed ? "隐藏 API Key" : "显示 API Key";
+      toggle.title = action;
+      toggle.setAttribute("aria-label", action);
+      toggle.dataset.revealed = String(revealed);
+    }
+    update();
+    wrapper.className = "secret-field";
+    wrapper.append(bind(path, field, () => missing(label)(draft)), toggle);
+    return wrapper;
   }
   function report(error) {
     const path = error?.field ?? "";
@@ -179,6 +234,7 @@ export function initConfiguration(action, showSettings) {
   function renderProviders() {
     forget("models.providers");
     fields.set("models.providers", [null, $("providers-feedback")]);
+    $("providers-empty").hidden = providers().length > 0;
     $("model-providers").replaceChildren(...providers().map((provider, i) => {
       const path = `models.providers[${i}]`;
       const card = node("fieldset"), legend = node("legend", provider.name || "供应商"), fields = node("div"); fields.className = "config-grid";
@@ -193,7 +249,7 @@ export function initConfiguration(action, showSettings) {
           }
           renderProviders();
         }),
-        field(`${path}.api_key`, "API Key", provider.api_key, (v) => { provider.api_key = v; }, "text", true),
+        apiKeyField(`${path}.api_key`, provider.api_key, (v) => { provider.api_key = v; }),
         field(`${path}.connect_timeout_ms`, "连接超时（毫秒）", provider.connect_timeout_ms ?? 10000, (v) => { provider.connect_timeout_ms = v; }, "number"),
       );
       if (provider.protocol === "anthropic") fields.append(field(`${path}.version`, "API 版本", provider.version ?? "2023-06-01", (v) => { provider.version = v; }, "text", true));
@@ -235,7 +291,7 @@ export function initConfiguration(action, showSettings) {
       const current = speech?.[kind];
       const choices = [["", "不启用"], ["aliyun", "阿里云"], ["volcengine", "火山引擎"]];
       if (kind === "stt") choices.push(["sensevoice", "本地 SenseVoice"]);
-      card.append(select("实现", choices, current?.provider ?? "", (value) => {
+      card.append(select("服务来源", choices, current?.provider ?? "", (value) => {
         speech ??= { stt: null, tts: null };
         speech[kind] = value ? value === "sensevoice" ? { provider: value, model_path: "", tokens_path: "" } : { provider: value, endpoint: "", model: "", api_key: "", ...(kind === "tts" ? { voice: "" } : {}), ...(value === "volcengine" ? { resource_id: "" } : {}) } : null;
         renderSpeech();
@@ -243,11 +299,13 @@ export function initConfiguration(action, showSettings) {
       if (current) {
         const fields = node("div"); fields.className = "config-grid";
         const labels = current.provider === "sensevoice" ? { model_path: "ONNX 模型绝对路径", tokens_path: "词表绝对路径" } : { endpoint: "完整接入地址", model: "模型 ID", api_key: "API Key", ...(kind === "tts" ? { voice: "音色" } : {}), ...(current.provider === "volcengine" ? { resource_id: "资源 ID" } : {}) };
-        for (const [key, label] of Object.entries(labels)) fields.append(
-          current.provider === "sensevoice"
-            ? pathInput(label, current[key], (v) => { current[key] = v; }, false, `speech.${kind}.${key}`)
-            : field(`speech.${kind}.${key}`, label, current[key], (v) => { current[key] = v; }, "text", true),
-        );
+        for (const [key, label] of Object.entries(labels)) {
+          const path = `speech.${kind}.${key}`;
+          const change = (v) => { current[key] = v; };
+          if (key === "api_key") fields.append(apiKeyField(path, current[key], change));
+          else if (current.provider === "sensevoice") fields.append(pathInput(label, current[key], change, false, path));
+          else fields.append(field(path, label, current[key], change, "text", true));
+        }
         card.append(fields);
       }
       moduleFeedback(`speech.${kind}`, card);
@@ -348,7 +406,8 @@ export function initConfiguration(action, showSettings) {
     const active = clone(await call("configuration_active"));
     if (active.acp) active.acp = active.acp.agent_id;
     if (active.acp_fallbacks) active.acp_fallbacks = active.acp_fallbacks.map((agent) => agent.agent_id);
-    $("active-config").textContent = JSON.stringify(active, null, 2);
+    $("active-config").textContent = JSON.stringify(active, (key, value) =>
+      key === "api_key" && typeof value === "string" ? maskSecret(value) : value, 2);
     $("active-config").hidden = false;
   });
 }

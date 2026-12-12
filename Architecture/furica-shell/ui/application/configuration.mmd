@@ -6,7 +6,7 @@ flowchart TD
     load <-->|"查询与返回配置"| api["外部：Shell 调用边界"]:::external
     load --> draft["保留可编辑草稿"]
     preset["外部：供应商预设"]:::external -->|"只初始化新供应商草稿"| draft
-    draft --> providers["供应商与其下多个模型<br/>名称、Base URL、协议、必要版本与明文 API Key 可编辑"]
+    draft --> providers["供应商与其下多个模型<br/>API Key 默认遮住中间，展开后编辑；生效配置预览使用遮罩"]
     draft --> selection["独立默认模型及用途覆盖<br/>业务回复、路由、澄清、总结、描述判断与生成"]
     draft --> speech["STT/TTS 分别配置；VAD 固定内置<br/>可调起止阈值、起声确认与停顿等待"]
     draft --> paths["工作区选目录；ACP 程序、模型与词表选文件<br/>路径只读；保存后切换工作区"]

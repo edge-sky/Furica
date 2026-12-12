@@ -251,6 +251,7 @@ body[data-voice="true"] .voice-switch { background: var(--raised); }
 .provider-add-controls { display: flex; align-items: flex-end; gap: 12px; width: 360px; max-width: 100%; }
 .provider-add-controls label { flex: 1; min-width: 0; }
 .provider-add-controls button { height: 40px; }
+.settings-section .empty-settings { margin-top: 20px; padding: 14px 16px; background: var(--ground); border-radius: var(--radius); }
 .config-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 16px; margin: 24px 0 0; }
 #configuration label { display: flex; flex-direction: column; gap: 8px; font-size: var(--type-meta); overflow-wrap: anywhere; }
 #configuration input, #configuration select { width: 100%; height: 40px; font-size: var(--type-body); text-overflow: ellipsis; }
@@ -259,6 +260,11 @@ body[data-voice="true"] .voice-switch { background: var(--raised); }
 .path-field label { flex: 1; min-width: 0; }
 .path-field input { text-overflow: ellipsis; }
 .path-field button { flex: none; height: 40px; margin-top: 26px; }
+.secret-field { position: relative; min-width: 0; }
+#configuration .secret-field input { padding-inline-end: 48px; }
+.secret-toggle { position: absolute; inset-inline-end: 0; top: calc(var(--type-meta) * 1.5 + 8px); width: 40px; height: 40px; color: var(--muted); }
+.secret-toggle:hover, .secret-toggle:focus-visible { color: var(--text); }
+.secret-toggle[data-revealed="false"] .eye-slash { display: none; }
 #runtime-paths { grid-template-columns: 1fr; gap: 8px; }
 #workspace-path-hint { margin: 0; font-size: var(--type-meta); }
 #configuration .field-feedback { display: block; font-size: var(--type-meta); line-height: 1.6; color: var(--negative); margin: 0; overflow-wrap: anywhere; font-weight: 400; }
@@ -330,6 +336,7 @@ body[data-voice="true"] .voice-switch { background: var(--raised); }
   .message-body { max-width: 100%; padding-inline: 12px; }
   button, .icon-button, summary, #tabs button, #reply-model { min-height: 44px; }
   .icon-button { width: 44px; height: 44px; }
+  #configuration .secret-field input { height: 44px; }
   #composer { padding-bottom: 4px; }
   .composer-surface { padding: 9px; gap: 6px; }
   #voice-panel { gap: 8px; }

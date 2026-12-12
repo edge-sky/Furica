@@ -69,13 +69,13 @@
       <nav class="settings-nav" aria-label="设置目录"><button id="config-close" class="text-button" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5m6-6-6 6 6 6"/></svg>返回对话</button><h2>设置</h2><a href="#settings-providers">文本供应商</a><a href="#settings-models">模型选择</a><a href="#settings-speech">语音能力</a><a href="#settings-runtime">运行配置</a></nav>
       <div class="settings-main">
         <div id="settings-scroll">
-          <div class="settings-intro"><h2>模型与能力</h2><p>选择 Furica 如何理解、回应和聆听。</p></div>
-          <section id="settings-providers" class="settings-section"><div class="section-heading"><div><h3>文本供应商</h3><p>管理接入地址、API Key 与可用模型。</p></div><div class="provider-add-controls"><label for="provider-preset">供应商预设<select id="provider-preset"></select></label><button id="provider-add" type="button">添加供应商</button></div></div><div id="model-providers"></div><p id="providers-feedback" class="field-feedback" aria-live="polite" hidden></p></section>
-          <section id="settings-models" class="settings-section"><h3>模型选择</h3><p>默认模型用于未单独指定的用途；切换只影响新任务。</p><div id="model-selections" class="config-grid"></div></section>
-          <section id="settings-speech" class="settings-section"><h3>语音能力</h3><p>语音识别与合成独立配置，语音活动检测使用内置 Silero。</p><div id="speech-settings"></div></section>
+          <div class="settings-intro"><h2>模型与能力</h2></div>
+          <section id="settings-providers" class="settings-section"><div class="section-heading"><div><h3>文本供应商</h3><p>添加供应商和模型后，即可在「模型选择」中使用。</p></div><div class="provider-add-controls"><label for="provider-preset">供应商预设<select id="provider-preset"></select></label><button id="provider-add" type="button">添加供应商</button></div></div><div id="model-providers"></div><p id="providers-empty" class="empty-settings">还没有供应商。选择预设或添加自定义供应商。</p><p id="providers-feedback" class="field-feedback" aria-live="polite" hidden></p></section>
+          <section id="settings-models" class="settings-section"><h3>模型选择</h3><p>各用途可以单独选择模型。更改只影响新任务。</p><div id="model-selections" class="config-grid"></div></section>
+          <section id="settings-speech" class="settings-section"><h3>语音能力</h3><p>语音识别将讲话转成文字，语音合成将回复读出来。</p><div id="speech-settings"></div></section>
           <section id="settings-runtime" class="settings-section"><h3>运行配置</h3><p>保存运行配置或重新加载可能中断当前任务。</p><div id="runtime-paths" class="config-grid"></div><div class="section-heading acp-heading"><h4>ACP Agent</h4><button id="acp-connect" type="button" aria-expanded="false" aria-controls="acp-manual">+连接 Agent</button></div><div id="acp-agents" aria-label="ACP Agent 列表"></div><div id="acp-manual" hidden></div><details id="config-details"><summary>运行限制</summary><label for="config">Orchestrator 配置（JSON）</label><textarea id="config" spellcheck="false" aria-describedby="config-json-feedback"></textarea><p id="config-json-feedback" class="field-feedback" aria-live="polite" hidden></p></details><button id="config-active" type="button">查看生效配置</button><pre id="active-config" hidden></pre></section>
         </div>
-        <div class="settings-footer"><p id="config-feedback" role="status"></p><div class="toolbar"><button id="config-reload" type="button">重新加载</button><button id="config-save" class="primary" type="button">保存并应用</button></div></div>
+        <div class="settings-footer"><div><p id="config-feedback" role="status"></p><p id="config-action-hint">保存或重新加载设置可能中断当前任务。</p></div><div class="toolbar"><button id="config-reload" type="button" aria-describedby="config-action-hint">重新加载</button><button id="config-save" class="primary" type="button" aria-describedby="config-action-hint">保存并应用</button></div></div>
       </div>
     </section>
   </main>

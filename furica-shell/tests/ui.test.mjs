@@ -252,6 +252,12 @@ const labelControl = (root, label) => {
 const namedButton = (root, label) => { const found = findElement(root, (e) => e.textContent === label && e.type === "button"); assert.ok(found, `Missing button ${label}`); return found; };
 const edit = (control, value) => { control.value = value; control.oninput(); };
 const choose = (control, value) => { control.value = value; control.onchange(); };
+const keyToggle = control => control.parentNode.parentNode.children[1];
+const editKey = (root, value) => {
+  const control = labelControl(root, "API Key");
+  if (control.readOnly) keyToggle(control).onclick();
+  edit(control, value);
+};
 
 test("provider presets initialize independent editable drafts and preserve existing model selections", async () => {
   const reference = { provider: "existing", model: "general" };
@@ -279,7 +285,7 @@ test("provider presets initialize independent editable drafts and preserve exist
   await ui.get("config-save").onclick();
   assert.equal(ui.calls.filter((c) => c.operation === "configuration_save").length, 0);
   assert.equal(labelControl(cards()[1], "API Key").getAttribute("aria-invalid"), "true");
-  edit(labelControl(cards()[1], "API Key"), "NEW_KEY");
+  editKey(cards()[1], "NEW_KEY");
   edit(labelControl(cards()[1], "供应商名"), "My gateway");
   edit(labelControl(cards()[1], "Base URL（包含 API 版本前缀）"), "https://gateway.example/custom/v1");
   edit(labelControl(cards()[1], "API 版本"), "custom-version");
@@ -292,7 +298,7 @@ test("provider presets initialize independent editable drafts and preserve exist
   assert.equal(labelControl(cards()[2], "供应商名").value, "Anthropic");
   assert.equal(labelControl(cards()[2], "API 版本").value, "2023-06-01");
   assert.equal(labelControl(cards()[2], "API Key").value, "");
-  edit(labelControl(cards()[2], "API Key"), "SECOND_KEY");
+  editKey(cards()[2], "SECOND_KEY");
   await ui.get("config-save").onclick();
   assert.equal(saved.models.providers.length, 3);
   assert.equal(new Set(saved.models.providers.map((p) => p.id)).size, 3);
@@ -325,7 +331,7 @@ test("provider/model forms keep activation explicit and save default and purpose
   let card = ui.get("model-providers").children[0];
   edit(labelControl(card, "供应商名"), "Main provider");
   edit(labelControl(card, "Base URL（包含 API 版本前缀）"), "https://provider.example/v1");
-  edit(labelControl(card, "API Key"), "PROVIDER_KEY");
+  editKey(card, "PROVIDER_KEY");
   namedButton(card, "添加模型").onclick();
   card = ui.get("model-providers").children[0];
   edit(labelControl(card, "模型 ID"), "general");
@@ -356,7 +362,7 @@ test("provider/model forms keep activation explicit and save default and purpose
   ui.get("provider-add").onclick();
   const replacement = ui.get("model-providers").children[0];
   edit(labelControl(replacement, "Base URL（包含 API 版本前缀）"), "https://provider.example/v1");
-  edit(labelControl(replacement, "API Key"), "PROVIDER_KEY");
+  editKey(replacement, "PROVIDER_KEY");
   await ui.get("config-save").onclick();
   assert.notEqual(saved.models.providers[0].id, providerId, "new providers must not inherit the identity of deleted providers");
 });
@@ -369,17 +375,17 @@ test("speech forms independently configure local STT and cloud TTS with built-in
     return null;
   }, ({ title }) => title === "ONNX 模型绝对路径" ? "/models/stt.onnx" : "/models/tokens.txt");
   await ui.get("settings").onclick();
-  choose(labelControl(ui.get("speech-settings").children[0], "实现"), "sensevoice");
+  choose(labelControl(ui.get("speech-settings").children[0], "服务来源"), "sensevoice");
   const paths = ui.get("speech-settings").children[0].children.find((e) => e.className === "config-grid").children;
   for (const path of paths) {
     assert.equal(path.children[0].children[0].readOnly, true);
     await namedButton(path, "选择文件…").onclick();
   }
-  choose(labelControl(ui.get("speech-settings").children[1], "实现"), "aliyun");
+  choose(labelControl(ui.get("speech-settings").children[1], "服务来源"), "aliyun");
   const tts = ui.get("speech-settings").children[1];
   edit(labelControl(tts, "完整接入地址"), "wss://provider.example/tts");
   edit(labelControl(tts, "模型 ID"), "tts-model");
-  edit(labelControl(tts, "API Key"), "TTS_KEY");
+  editKey(tts, "TTS_KEY");
   edit(labelControl(tts, "音色"), "voice");
   await ui.get("config-save").onclick();
   assert.deepEqual(saved.speech.stt, { provider: "sensevoice", model_path: "/models/stt.onnx", tokens_path: "/models/tokens.txt" });
@@ -570,7 +576,7 @@ test("missing provider and speech fields block save with local text and preserve
   });
   await ui.get("settings").onclick();
   ui.get("provider-add").onclick();
-  choose(labelControl(ui.get("speech-settings").children[0], "实现"), "aliyun");
+  choose(labelControl(ui.get("speech-settings").children[0], "服务来源"), "aliyun");
   await ui.get("config-save").onclick();
   assert.equal(ui.calls.filter((c) => c.operation === "configuration_save").length, 0);
   assert.equal(ui.get("error").hidden, true);
@@ -580,9 +586,9 @@ test("missing provider and speech fields block save with local text and preserve
   const stt = ui.get("speech-settings").children[0];
   assert.match(fieldFeedback(stt, "完整接入地址").textContent, /请填写/);
   edit(labelControl(provider, "Base URL（包含 API 版本前缀）"), "https://provider.example/v1");
-  edit(labelControl(provider, "API Key"), "direct-private-key");
+  editKey(provider, "direct-private-key");
   assert.equal(fieldFeedback(provider, "API Key").hidden, true);
-  choose(labelControl(stt, "实现"), "");
+  choose(labelControl(stt, "服务来源"), "");
   await ui.get("config-save").onclick();
   assert.equal(saved.models.providers[0].api_key, "direct-private-key");
   assert.equal(saved.models.default, null);
@@ -590,6 +596,46 @@ test("missing provider and speech fields block save with local text and preserve
   assert.equal(Object.hasOwn(saved, "http"), false);
   assert.ok(!JSON.stringify(saved).includes("_env"));
   assert.equal(ui.get("config-feedback").textContent, "已保存并应用。");
+});
+
+test("API keys are masked in editable fields and the active preview without altering saved values", async () => {
+  let saved = { workspace: "/workspace", models: { providers: [{
+    id: "main", name: "Main", base_url: "https://gateway.example/v1", api_key: "abc-private-xyz",
+    protocol: "openai_compatible", models: [],
+  }] }, speech: {
+    stt: { provider: "aliyun", endpoint: "wss://speech.example", model: "text", api_key: "短钥" },
+    tts: { provider: "aliyun", endpoint: "wss://speech.example", model: "audio", voice: "voice", api_key: "tts-hidden-end" },
+  } };
+  const ui = await page((op, args) => {
+    if (op === "configuration" || op === "configuration_active") return saved;
+    if (op === "configuration_save") saved = JSON.parse(JSON.stringify(args.configuration));
+    return null;
+  });
+  await ui.get("settings").onclick();
+  const provider = ui.get("model-providers").children[0];
+  const [stt, tts] = ui.get("speech-settings").children;
+  const control = labelControl(provider, "API Key"), eye = keyToggle(control);
+  assert.equal(control.value, "abc********xyz");
+  assert.equal(labelControl(stt, "API Key").value, "********");
+  assert.equal(labelControl(tts, "API Key").value, "tts********end");
+  assert.equal(control.readOnly, true);
+  assert.equal(eye.getAttribute("aria-label"), "显示 API Key");
+  eye.onclick();
+  assert.equal(control.readOnly, false);
+  assert.equal(control.value, "abc-private-xyz");
+  assert.equal(eye.getAttribute("aria-label"), "隐藏 API Key");
+  edit(control, "new-real-value");
+  eye.onclick();
+  assert.equal(control.value, "new********lue");
+  await ui.get("config-save").onclick();
+  assert.equal(saved.models.providers[0].api_key, "new-real-value");
+  assert.equal(saved.speech.stt.api_key, "短钥");
+  assert.equal(saved.speech.tts.api_key, "tts-hidden-end");
+  await ui.get("config-active").onclick();
+  const active = JSON.parse(ui.get("active-config").textContent);
+  assert.equal(active.models.providers[0].api_key, "new********lue");
+  assert.equal(active.speech.stt.api_key, "********");
+  assert.equal(active.speech.tts.api_key, "tts********end");
 });
 
 test("backend field failures stay beside their provider and keep unsaved text", async () => {
