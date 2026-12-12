@@ -213,3 +213,41 @@ async fn ipc_validates_task_identity_and_pagination_and_uses_unbound_input() {
     assert!(state.dispatch("text", json!({"text":"old"})).await.is_err());
     state.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn question_ipc_requires_both_identifiers_and_a_pending_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = shell(dir.path()).await;
+    assert_eq!(
+        state
+            .dispatch("pending_questions", json!({}))
+            .await
+            .unwrap(),
+        json!([])
+    );
+    let mut request = json!({"answer":{"action":"cancel"}});
+    assert!(
+        state
+            .dispatch("answer_question", request.clone())
+            .await
+            .is_err()
+    );
+    request["run_id"] = json!(Uuid::new_v4());
+    assert!(
+        state
+            .dispatch("answer_question", request.clone())
+            .await
+            .is_err()
+    );
+    request["question_id"] = json!(Uuid::new_v4());
+    assert!(
+        state
+            .dispatch("answer_question", request)
+            .await
+            .unwrap_err()
+            .as_str()
+            .unwrap()
+            .starts_with("interaction_conflict:")
+    );
+    state.orchestrator.shutdown().await.unwrap();
+}

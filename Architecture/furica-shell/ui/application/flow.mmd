@@ -1,6 +1,6 @@
 %% 范围：Shell UI 应用用例。
 %% 上层：../flow.mmd
-%% 依据：furica-shell/ui/application/configuration.js; furica-shell/ui/application/history.js; furica-shell/ui/application/tasks.js
+%% 依据：furica-shell/ui/application/configuration.js; furica-shell/ui/application/history.js; furica-shell/ui/application/tasks.js; furica-shell/ui/application/questions.js
 %% 下钻：configuration.mmd
 flowchart LR
     page["外部：页面协调"]:::external
@@ -13,5 +13,6 @@ flowchart LR
     page <-->|"历史操作与结果"| history
     page <-->|"任务操作与状态"| tasks
     configuration -->|"初始化新建草稿"| presets
-    configuration & history & tasks <-->|"查询、命令与返回值"| infrastructure
+    page <-->|提问与答复| questions["questions"]
+    configuration & history & tasks & questions <-->|"查询、命令与返回值"| infrastructure
     classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;

@@ -1,18 +1,8 @@
-%% 范围：Shell 主页面交互；设置、历史与任务用例经边界调用。
+%% 范围：Shell 页面与交互
 %% 上层：flow.mmd
 %% 依据：furica-shell/ui/app.js; furica-shell/ui/index.html; furica-shell/ui/infrastructure/orchestrator.js
-flowchart TB
-    user["外部：用户"]:::external --> page["对话历史位于视觉中心<br/>底部输入；设置与更多入口"]
-    page --> input["提交文字输入；展示回复与状态"]
-    page --> history["只读话题历史、执行任务与 ACP 记录"]
-    page --> settings["打开设置"]
-    page --> reply["回复模型快捷选择<br/>仅更新 overrides.reply；可恢复跟随默认"]
-    page --> voice["切换持续语音<br/>开启时显示聆听栏与边缘提示"]
-    voice --> pause["按住暂停收音；松开或失焦后继续<br/>保持通道，不打断回复"]
-    voice --> restore["切回键盘或关闭通道后恢复原草稿"]
-    page --> mute["切换输出禁音"]
-    page --> interrupt["提交打断此次回答的意图"]
-    input & voice & pause & mute & interrupt --> bridge["外部：UI 基础设施"]:::external
-    history & settings & reply --> application["外部：UI 应用用例"]:::external
-    bridge --> render["按有效代次呈现文本与状态<br/>收到打断通知后冻结旧输出"]
-    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;
+flowchart LR
+    user["用户"]:::external <--> page["app"]
+    page <-->|输入与事件| ipc["infrastructure"]:::external
+    page <-->|对话、任务、问答与设置| application["application"]:::external
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4

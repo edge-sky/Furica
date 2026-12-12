@@ -789,3 +789,51 @@ test("Router changes coalesce, stream fragments do not refresh, and output appea
   assert.equal(ui.get("records").children.length,1);
   assert.equal(ui.timers.length,0);
 });
+
+test("permission requires an explicit advertised choice and uses both identifiers", async () => {
+  const pending = [{run_id:"original-run",id:"question",kind:{kind:"permission",title:"<b>read request</b>",summary:"read data",
+    options:[{id:"allow-id",kind:"allow_once",name:"Read"},{id:"deny-id",kind:"reject_once",name:"Deny"}]}}];
+  const ui=await page((op) => {
+    if (op==="pending_questions") return pending;
+    if (op==="answer_question") pending.length=0;
+  });
+  const panel=ui.get("agent-questions");
+  assert.equal(panel.hidden,false);
+  const form=panel.children[0];
+  assert.equal(form.children[1].textContent,"<b>read request</b>");
+  form.onsubmit(event());
+  assert.ok(!ui.calls.some(c=>c.operation==="answer_question"));
+  const buttons=form.children.at(-1).children;
+  assert.match(buttons[1].textContent,/本次拒绝/);
+  await buttons[1].onclick();
+  const requests=ui.calls.filter(c=>c.operation==="answer_question");
+  assert.equal(requests.length,1);
+  assert.deepEqual(JSON.parse(JSON.stringify(requests[0].args)),{run_id:"original-run",question_id:"question",answer:{action:"submit",content:"deny-id"}});
+  assert.equal(panel.hidden,true);
+});
+
+test("an escalated form keeps its draft across updates, submits typed values and clears on expiry", async () => {
+  const pending=[];
+  const ui=await page(op=>op==="pending_questions"?pending:null);
+  const panel=ui.get("agent-questions");
+  assert.equal(panel.hidden,true);
+  pending.push({run_id:"run",id:"form",kind:{kind:"elicitation",message:"Which build?",schema:{
+    required:["project"],properties:{project:{type:"string"},number:{type:"integer"},release:{type:"boolean"}}}}});
+  ui.emit({kind:"questions_changed"});
+  await ui.flush();
+  const form=panel.children[0];
+  const [, ,project,number,release]=form.children;
+  project.children[0].value="draft";
+  number.children[0].value="7";
+  release.children[0].value="1";
+  ui.emit({kind:"resync"});
+  await ui.flush();
+  assert.equal(panel.children[0],form);
+  await form.onsubmit(event());
+  const request=ui.calls.find(c=>c.operation==="answer_question");
+  assert.deepEqual(JSON.parse(JSON.stringify(request.args)),{run_id:"run",question_id:"form",answer:{action:"submit",content:{project:"draft",number:7,release:false}}});
+  pending.length=0;
+  ui.emit({kind:"questions_changed"});
+  await ui.flush();
+  assert.equal(panel.hidden,true);
+});

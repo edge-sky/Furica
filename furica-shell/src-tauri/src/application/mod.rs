@@ -84,6 +84,21 @@ impl ShellState {
                 health["voice_input_paused"] = json!(crate::platform::MacAudio::capture_paused());
                 Ok(health)
             }
+            "pending_questions" => self
+                .orchestrator
+                .pending_questions()
+                .await
+                .map_err(orchestrator_error)
+                .map_err(Value::String),
+            "answer_question" => {
+                let answer = serde_json::from_value(args["answer"].clone())
+                    .map_err(|_| "无效的 Agent 答复")?;
+                self.orchestrator
+                    .answer_question(id(&args, "run_id")?, id(&args, "question_id")?, answer)
+                    .await
+                    .map_err(orchestrator_error)?;
+                Ok(Value::Null)
+            }
             "agent_history" => self
                 .orchestrator
                 .agent_history(id(&args, "run_id")?)

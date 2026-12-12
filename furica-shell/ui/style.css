@@ -187,6 +187,14 @@ details[open] > summary::after { content: "−"; }
 textarea, input, select { background: var(--surface); border: 1px solid var(--control); border-radius: 6px; padding: 9px 12px; min-width: 0; }
 textarea { width: 100%; resize: vertical; }
 textarea::placeholder, input::placeholder { color: var(--muted); opacity: 1; }
+#agent-questions { width: min(calc(100% - 2 * var(--thread-pad)), var(--measure)); margin: 8px auto; max-height: 36vh; overflow: auto; flex: none; }
+.agent-question { display: grid; gap: 10px; padding: 14px 16px; overflow-wrap: anywhere; border: 1px solid var(--control); background: var(--surface); border-radius: var(--radius); }
+.agent-question + .agent-question { margin-top: 10px; }
+.agent-question p { margin: 0; white-space: pre-wrap; }
+.agent-question small { color: var(--muted); }
+.agent-question label { display: grid; gap: 4px; }
+.agent-question .toolbar { flex-wrap: wrap; gap: 8px; }
+.agent-question button { white-space: normal; overflow-wrap: anywhere; }
 #composer { width: min(calc(100% - 2 * var(--thread-pad)), var(--measure)); margin: 0 auto; flex: none; padding-block: 10px 8px; }
 body:not([data-voice="true"]) #conversation:not([data-resource="messages"]) #composer { display: none; }
 .composer-surface {
