@@ -1,8 +1,14 @@
 //! Discover local ACP entry points without running a shell or starting an agent.
+pub(crate) mod registry;
+
 use serde_json::{Value, json};
 use std::{env, fs, os::unix::fs::PermissionsExt, path::PathBuf};
 
 pub(crate) fn detect() -> Value {
+    detect_in(&search_paths())
+}
+
+fn search_paths() -> Vec<PathBuf> {
     let mut paths: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default())
         .filter(|p| p.is_absolute())
         .collect();
@@ -26,7 +32,7 @@ pub(crate) fn detect() -> Value {
         }
     }
     paths.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
-    detect_in(&paths)
+    paths
 }
 
 fn executable(paths: &[PathBuf], binary: &str) -> Option<String> {

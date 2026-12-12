@@ -13,6 +13,7 @@ flowchart LR
     platform["外部：平台能力"]:::external
     ui <-->|文字、控制与答复| entry["ShellState"]
     entry <--> orchestrator
+    entry <-->|"ACP 官方目录与安装"| platform
     ui <-->|"配置"| configuration
     ui <-->|"历史"| history
     ui <-->|"任务控制"| tasks

@@ -150,6 +150,25 @@ pub async fn orchestrator_call(
     args: Value,
 ) -> Result<Value, Value> {
     match operation.as_str() {
+        "acp_registry" | "acp_registry_connect" => {
+            use crate::platform::acp::registry;
+            use tauri::Manager;
+            state.accepting()?;
+            let root = std::env::var_os("FURICA_DATA_DIR")
+                .map(std::path::PathBuf::from)
+                .unwrap_or(app.path().app_data_dir().map_err(|e| e.to_string())?)
+                .join("acp-agents");
+            tokio::task::spawn_blocking(move || {
+                if operation == "acp_registry" {
+                    registry::list()
+                } else {
+                    registry::connect(&root, &text(&args, "id")?, &text(&args, "version")?)
+                }
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| Value::String(e.to_string()))
+        }
         "voice_pause" | "voice_resume" => {
             let _gate = state.gate.lock().await;
             state.accepting()?;
