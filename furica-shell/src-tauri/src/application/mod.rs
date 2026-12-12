@@ -84,6 +84,13 @@ impl ShellState {
                 health["voice_input_paused"] = json!(crate::platform::MacAudio::capture_paused());
                 Ok(health)
             }
+            "agent_history" => self
+                .orchestrator
+                .agent_history(id(&args, "run_id")?)
+                .await
+                .map(Value::Array)
+                .map_err(orchestrator_error)
+                .map_err(Value::String),
             "messages" | "runs" | "tool-calls" => {
                 history::page(&self.orchestrator, operation, &args)
                     .await

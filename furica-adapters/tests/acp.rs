@@ -467,6 +467,69 @@ async fn external_v1_agent_opens_and_closes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn agent_details_are_only_read_through_session_load() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut config = AcpConfig::new("python3");
+    config.agent_id = "test-profile".into();
+    config.args = vec![
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/v1_agent.py")
+            .to_string_lossy()
+            .into_owned(),
+        "records".into(),
+        directory
+            .path()
+            .join("wire.jsonl")
+            .to_string_lossy()
+            .into_owned(),
+        "--close".into(),
+    ];
+    let manager = Conversation::new(
+        JournalData::default(),
+        Arc::new(AcpExecutor::new(config.clone()).unwrap()),
+        directory.path().to_path_buf(),
+        limits(),
+    )
+    .unwrap();
+    let mut model = ExecutionDriver::new(manager.clone());
+    let run = model.prepare("records", "records".into()).await.unwrap();
+    let mut data = JournalData::default();
+    receive_records(&manager, &mut data);
+    assert_eq!(wait_run(&manager, run.id).await.state, RunState::Completed);
+    let status = manager.status(run.id).unwrap();
+    assert_eq!(status.run.state, RunState::Completed);
+    assert!(status.pending_questions.is_empty());
+    receive_records(&manager, &mut data);
+    data.validate().unwrap();
+    assert!(data.messages.is_empty() && data.tool_calls.is_empty());
+    assert_eq!(data.runs[0].session_id.as_deref(), Some("v1-session"));
+    manager.shutdown(Duration::from_secs(3)).await.unwrap();
+    drop(model);
+    drop(manager);
+    let stored = serde_json::to_vec(&data).unwrap();
+    let manager = Conversation::new(
+        serde_json::from_slice(&stored).unwrap(),
+        Arc::new(AcpExecutor::new(config).unwrap()),
+        directory.path().to_path_buf(),
+        limits(),
+    )
+    .unwrap();
+    receive_records(&manager, &mut data);
+    let history = manager.agent_history(run.id).await.unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0]["content"]["text"], "remote only");
+    assert_eq!(history[1]["toolCallId"], "read-1");
+    assert!(manager.pending_messages().unwrap().is_none());
+    let wire = std::fs::read_to_string(directory.path().join("wire.jsonl")).unwrap();
+    assert_eq!(wire.matches("session/load").count(), 1);
+    assert_eq!(wire.matches("session/prompt").count(), 1);
+    assert_eq!(wire.matches("session/new").count(), 1);
+    assert_eq!(data.runs[0].agent_id, "test-profile");
+    assert!(manager.main_history().unwrap().is_empty());
+    manager.shutdown(Duration::from_secs(3)).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn large_agent_output_does_not_accumulate_in_the_journal() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = AcpConfig::new("python3");

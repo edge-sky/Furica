@@ -4,6 +4,7 @@
 
 use super::config::AcpConfig;
 mod connection;
+mod history;
 mod session;
 
 use std::{

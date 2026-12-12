@@ -63,6 +63,8 @@ for line in sys.stdin:
             if args.scenario == "terminal-auth":
                 auth_methods[0].update({"type": "terminal", "args": ["login"]})
         caps = {"futureFeature": {"enabled": True}}
+        if args.scenario == "records":
+            caps["loadSession"] = True
         if args.close:
             caps["sessionCapabilities"] = {"close": {}}
         respond(request_id, {
@@ -75,6 +77,14 @@ for line in sys.stdin:
         assert args.scenario == "auth", "unsupported authentication was attempted"
         assert params["methodId"] == "login"
         authenticated = True
+        respond(request_id, {})
+    elif method == "session/load":
+        assert args.scenario == "records"
+        assert params["sessionId"] == session_id
+        assert params["cwd"].startswith("/")
+        update("remote only")
+        send({"method": "session/update", "params": {"sessionId": session_id,
+              "update": {"sessionUpdate": "tool_call", "toolCallId": "read-1", "title": "Read file"}}})
         respond(request_id, {})
     elif method == "session/new":
         assert params["cwd"].startswith("/")

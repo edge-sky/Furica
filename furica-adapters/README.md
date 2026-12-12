@@ -190,13 +190,12 @@ cargo +1.88.0 check --locked -p furica-executor -p furica-adapters --all-feature
 ## ACP 执行适配器
 
 启用 `acp` feature 后，从 `furica_adapters::acp::{AcpConfig, AcpExecutor}` 构造执行器，
-注入 Executor 的 `sessions::SessionManager`。`AcpConfig::agent_id` 是编排层配置引用，默认取
+注入 Executor 的 `conversation::Conversation`。`AcpConfig::agent_id` 是编排层配置引用，默认取
 启动程序名称；编排层可覆盖为稳定的配置标识。协议、stdio、鉴权、超时与进程清理由此模块负责。
 
-业务 Session、消息和执行状态由 Executor 管理；数据库与配置文件读写由编排层实现。
-模型调用工具仅准备 Run，编排层保存数据后调用 `launch` 才会启动 ACP 执行。
-消息 chunk 与工具字段 patch 转换为 Executor 执行事件；完整消息和工具最终记录可从
-SessionManager 快照取得，摘要限长不影响完整记录。未提供的工具名称、参数或输出保持缺失。
+每次 ACP 运行创建新的协议上下文，结束后关闭。可共享的 Agent 进程由适配器管理。
+模型用 `prepare_run` 准备运行，编排层保存记录并确认后才执行。后续查询和取消使用 `run_id`。
+调用记录保存实际 Agent 的 `sessionId`。详情按需通过原 Agent 的 `session/load` 读取。
 
 `cargo test -p furica-adapters --features acp --test acp --locked` 运行脚本 Agent 协议测试。
 真实 Agent 冒烟用例需要配置环境变量后显式启用；它默认忽略。

@@ -109,6 +109,31 @@ impl Executor for AcpExecutor {
         }
         result
     }
+    async fn load_history(
+        &self,
+        agent_id: &str,
+        workspace: &std::path::Path,
+        session_id: &str,
+    ) -> Result<Vec<Value>> {
+        let agent = std::iter::once(self)
+            .chain(&self.fallbacks)
+            .find(|agent| agent.agent_id() == agent_id)
+            .ok_or_else(|| Error::Config("original agent unavailable".into()))?;
+        if agent
+            .workspace
+            .as_deref()
+            .is_some_and(|path| path != workspace)
+            || !workspace.is_dir()
+        {
+            return Err(Error::Config("original workspace unavailable".into()));
+        }
+        tokio::select! {
+            biased;
+            _ = agent.shutdown.cancelled() => Err(Error::Closed),
+            result = history::load(&agent.config, workspace, session_id) => result,
+        }
+    }
+
     async fn execute_run(
         &self,
         session: AgentInvocation,
@@ -282,7 +307,10 @@ fn rpc_error(error: agent_client_protocol::Error) -> Error {
     }
 }
 
-async fn initialize(connection: &ConnectionTo<Agent>, config: &AcpConfig) -> Result<bool> {
+pub(super) async fn initialize(
+    connection: &ConnectionTo<Agent>,
+    config: &AcpConfig,
+) -> Result<agent_client_protocol::schema::v1::AgentCapabilities> {
     let capabilities = ClientCapabilities::default()
         .elicitation(ElicitationCapabilities::new().form(ElicitationFormCapabilities::new()));
     let request = InitializeRequest::new(ProtocolVersion::V1)
@@ -324,21 +352,10 @@ async fn initialize(connection: &ConnectionTo<Agent>, config: &AcpConfig) -> Res
         .map_err(|_| Error::Timeout("ACP authentication"))?
         .map_err(rpc_error)?;
     }
-    Ok(init.agent_capabilities.session_capabilities.close.is_some())
+    Ok(init.agent_capabilities)
 }
 
-async fn serve(
-    runtime: Arc<Runtime>,
-    config: AcpConfig,
-    workspace: Option<std::path::PathBuf>,
-    mut requests: mpsc::UnboundedReceiver<SessionJob>,
-    ready: oneshot::Sender<Result<()>>,
-    stop: CancellationToken,
-) -> Result<()> {
-    let routes: Routes = Arc::new(Mutex::new(HashMap::new()));
-    let notification_routes = routes.clone();
-    let permission_routes = routes.clone();
-    let elicitation_routes = routes.clone();
+pub(super) fn transport(config: &AcpConfig, workspace: Option<&std::path::Path>) -> AcpAgent {
     let mut launch = AcpAgentConfig::new(&config.command);
     if let Some(workspace) = workspace {
         // The SDK owns the process group but has no cwd option. env execs the agent
@@ -359,7 +376,21 @@ async fn serve(
             }
         }
     }
-    let transport = AcpAgent::new(launch.args(config.args.clone()));
+    AcpAgent::new(launch.args(config.args.clone()))
+}
+async fn serve(
+    runtime: Arc<Runtime>,
+    config: AcpConfig,
+    workspace: Option<std::path::PathBuf>,
+    mut requests: mpsc::UnboundedReceiver<SessionJob>,
+    ready: oneshot::Sender<Result<()>>,
+    stop: CancellationToken,
+) -> Result<()> {
+    let routes: Routes = Arc::new(Mutex::new(HashMap::new()));
+    let notification_routes = routes.clone();
+    let permission_routes = routes.clone();
+    let elicitation_routes = routes.clone();
+    let transport = transport(&config, workspace.as_deref());
     let result = agent_client_protocol::Client
             .builder()
             .name("furica-executor")
@@ -555,7 +586,7 @@ async fn serve(
                 result = initialize(&connection, &config) => result,
             };
             let supports_close = match handshake {
-                Ok(supports_close) => supports_close,
+                Ok(capabilities) => capabilities.session_capabilities.close.is_some(),
                 Err(error) => {
                     let _ = ready.send(Err(error));
                     return Ok(());

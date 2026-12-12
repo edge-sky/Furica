@@ -1,11 +1,11 @@
-%% 范围：ACP 适配；展开 acp/infrastructure 内现有连接、执行上下文与事件转换职责。
+%% 范围：ACP 适配；展开 acp/infrastructure 内现有连接、执行上下文与历史查询职责。
 %% 上层：../flow.mmd
-%% 依据：furica-adapters/src/acp/infrastructure/connection.rs; furica-adapters/src/acp/infrastructure/session.rs; furica-adapters/src/acp/infrastructure/updates.rs; furica-adapters/src/acp/infrastructure/mod.rs
+%% 依据：furica-adapters/src/acp/infrastructure/connection.rs; furica-adapters/src/acp/infrastructure/session.rs; furica-adapters/src/acp/infrastructure/history.rs; furica-adapters/src/acp/infrastructure/mod.rs
 flowchart LR
     caller["外部：Executor ACP 能力调用方"]:::external
     connection["connection<br/>Agent 连接与资源生命周期"]
-    session["session<br/>建立或复用 Agent 执行上下文"]
-    updates["updates<br/>进度与工具事件转换"]
+    session["session<br/>每个运行创建临时协议上下文，完成后关闭"]
+    history["history<br/>按 sessionId 查询原 Agent"]
     agent["外部：ACP Agent"]:::external
     caller <-->|"执行、问题答案与终态"| session
     session <-->|"取得或释放连接"| connection
@@ -13,6 +13,7 @@ flowchart LR
     connection --> selection
     selection -->|"在软件工作区启动进程；session/new 使用相同目录"| agent
     connection <-->|"协议消息与问题答复"| agent
-    connection -->|"原始进度与工具更新"| updates
-    updates -->|"统一执行事件"| caller
+    connection -->|"运行时进度与实际 sessionId"| caller
+    caller <-->|"只读详情"| history
+    history <-->|"loadSession 能力检查、session/load 与更新回放"| agent
     classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;

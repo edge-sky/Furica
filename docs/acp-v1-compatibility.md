@@ -12,7 +12,7 @@
 | `initialize` | 请求 V1，发送 `clientInfo`；拒绝不支持的返回版本；未声明的可选能力按不支持处理 | `v1_negotiation_rejects_unsupported_versions_and_authentication_before_opening` |
 | 能力声明 | 文件读写、终端执行、终端认证均关闭；只声明 form elicitation，不声明 URL elicitation 或 session 扩展 | `v1_agent.py` 检查真实初始化报文 |
 | `authenticate` | 仅调用配置指定且 agent 已公布的 agent 类型认证；无 `type` 按 agent 类型处理；拒绝终端认证，不自动选择登录方式 | 认证成功、未知 ID、终端类型和 `auth_required` 场景 |
-| `session/new` | 传绝对路径 `cwd` 和空 `mcpServers`；保存远端 ID；每个进程承载一个 session | 严格协议夹具及 OpenCode 接入冒烟 |
+| `session/new` | 传绝对路径 `cwd` 和空 `mcpServers`；保存远端 ID；支持关闭的连接可以复用 | 严格协议夹具及 OpenCode 接入冒烟 |
 | `session/prompt` | 文本输入；同一 session 多轮串行；接收流式输出并汇总文本 | 原有多轮测试及 stop reason 场景 |
 | `session/request_permission` | 按原请求返回选项；未知 session 返回 cancelled；取消时主动回答待处理权限请求 | permission、foreign-permission、cancel-permission 场景 |
 | `elicitation/create` | 仅支持活动轮次、session 范围的 form；通过原请求返回答案 | 原有 permission + elicitation 多轮测试 |
@@ -57,7 +57,7 @@ FURICA_ACP_COMMAND=opencode FURICA_ACP_ARGS='["acp","--pure"]' \
 
 ## 尚未接入的可选能力
 
-文件系统和终端 client 方法、富内容 prompt、MCP server 配置、`session/load` / `session/resume` / `session/list`、模式和配置操作、URL elicitation、终端登录均未在本轮扩展。进度保留现有规则：只转发活动轮次内的更新，忽略 thought，只将文本追加到摘要；不保存完整会话展示状态。Executor 重启仍将未结束会话标为 Disconnected，不自动恢复执行。
+文件系统和终端 client 方法、富内容 prompt、MCP server 配置、`session/resume` / `session/list`、模式和配置操作、URL elicitation、终端登录均未在本轮扩展。进度保留现有规则：只转发活动轮次内的更新，忽略 thought，只将文本追加到摘要；不保存完整会话展示状态。Executor 重启将未完成运行标为 Interrupted。当前版本按需通过 `session/load` 读取详情，见 [ACP 生命周期](acp-lifecycle.md)。
 
 此处“基础兼容”表示上述明确范围，不表示实现全部 V1 可选能力或通过官方完整一致性认证。
 
