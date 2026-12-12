@@ -9,7 +9,7 @@ flowchart TD
     draft --> providers["供应商与其下多个模型<br/>名称、Base URL、协议、必要版本与明文 API Key 可编辑"]
     draft --> selection["独立默认模型及用途覆盖<br/>业务回复、路由、澄清、总结、描述判断与生成"]
     draft --> speech["STT/TTS 分别配置；VAD 固定内置<br/>可调起止阈值、起声确认与停顿等待"]
-    draft --> paths["工作区选目录；ACP 程序、模型与词表选文件<br/>路径只读；取消保留原值"]
+    draft --> paths["工作区选目录；ACP 程序、模型与词表选文件<br/>路径只读；保存后切换工作区"]
     draft --> agents["内置 Agent 卡片显示检测结果、启用与默认状态<br/>手动连接填写参数，保存后显示可删除的卡片"]
     agents --> save
     paths <-->|"绝对路径或取消"| picker["外部：系统路径选择"]:::external

@@ -157,6 +157,9 @@ async fn update_rebuilds_model_and_reload_applies_sql_and_same_config_prompt_edi
     completed(&orchestrator, 1).await;
 
     let mut changed = serde_json::to_value(orchestrator.config()).unwrap();
+    let workspace = directory.path().join("新工作区");
+    std::fs::create_dir(&workspace).unwrap();
+    changed["workspace"] = json!(workspace);
     changed["models"]["providers"][0]["base_url"] =
         json!(endpoint_b.trim_end_matches("/chat/completions"));
     changed["models"]["providers"][0]["models"][0]["id"] = json!("second");
@@ -164,7 +167,7 @@ async fn update_rebuilds_model_and_reload_applies_sql_and_same_config_prompt_edi
     changed["limits"]["max_output_tokens"] = json!(91);
     std::fs::write(
         directory.path().join("system-prompt.toml"),
-        "system = 'updated {{language}}'",
+        "system = 'updated {{language}} {{workspace}}'",
     )
     .unwrap();
     orchestrator
@@ -175,7 +178,10 @@ async fn update_rebuilds_model_and_reload_applies_sql_and_same_config_prompt_edi
     let request = requests_b.recv().await.unwrap();
     assert_eq!(request["model"], "second");
     assert_eq!(request["max_tokens"], 91);
-    assert_eq!(request["messages"][0]["content"], "updated 简体中文");
+    assert_eq!(
+        request["messages"][0]["content"],
+        format!("updated 简体中文 {}", workspace.display())
+    );
     completed(&orchestrator, 2).await;
 
     let (store, _) =
@@ -345,7 +351,6 @@ async fn startup_changes_are_rejected_without_partial_save_or_task_disruption() 
     let initial = minimal(directory.path());
     let orchestrator = start(initial.clone()).await;
     for (field, value) in [
-        ("workspace", json!(directory.path().join("other"))),
         ("limits.channel_capacity", json!(64)),
         ("limits.context_max_bytes", json!(1024)),
     ] {
@@ -378,14 +383,60 @@ async fn startup_changes_are_rejected_without_partial_save_or_task_disruption() 
     let (store, _) =
         ConfigStore::open(directory.path().join("configuration.sqlite3"), None).unwrap();
     let mut external = initial.clone();
-    external.workspace = directory.path().join("other");
+    external.limits.channel_capacity = 64;
     store.save(&external).unwrap();
     assert_eq!(
         orchestrator.reload_configuration().await.unwrap_err().code,
         "restart_required"
     );
-    assert_eq!(store.read().unwrap().workspace, external.workspace);
-    assert_eq!(orchestrator.config().workspace, initial.workspace);
+    assert_eq!(store.read().unwrap().limits.channel_capacity, 64);
+    assert_eq!(
+        orchestrator.config().limits.channel_capacity,
+        initial.limits.channel_capacity
+    );
+    orchestrator.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn workspace_changes_apply_on_save_and_reload_and_reject_unavailable_folders() {
+    let directory = tempfile::tempdir().unwrap();
+    let initial = minimal(directory.path());
+    let orchestrator = start(initial.clone()).await;
+    let db_path = directory.path().join("configuration.sqlite3");
+    for path in [directory.path().join("missing"), db_path.clone()] {
+        let mut next = initial.clone();
+        next.workspace = path;
+        let error = orchestrator.update_configuration(next).await.unwrap_err();
+        assert_eq!(error.field.as_deref(), Some("workspace"));
+        assert_eq!(orchestrator.config().workspace, initial.workspace);
+        assert_eq!(
+            orchestrator.saved_configuration().await.unwrap().workspace,
+            initial.workspace
+        );
+        assert_eq!(orchestrator.health().await["ready"], true);
+    }
+
+    let mut next = initial;
+    next.workspace = directory.path().join("second workspace");
+    std::fs::create_dir(&next.workspace).unwrap();
+    orchestrator
+        .update_configuration(next.clone())
+        .await
+        .unwrap();
+    assert_eq!(orchestrator.config().workspace, next.workspace);
+    assert_eq!(
+        orchestrator.saved_configuration().await.unwrap().workspace,
+        next.workspace
+    );
+    assert!(!next.workspace.join("configuration.sqlite3").exists());
+    assert_eq!(orchestrator.health().await["ready"], true);
+
+    let (store, _) = ConfigStore::open(db_path, None).unwrap();
+    next.workspace = directory.path().to_owned();
+    store.save(&next).unwrap();
+    orchestrator.reload_configuration().await.unwrap();
+    assert_eq!(orchestrator.config().workspace, next.workspace);
+    assert_eq!(orchestrator.health().await["ready"], true);
     orchestrator.shutdown().await.unwrap();
 }
 

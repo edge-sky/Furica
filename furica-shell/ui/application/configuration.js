@@ -135,7 +135,12 @@ export function initConfiguration(action, showSettings) {
   const agents = acpSettings({ node, button, input, field, bind, pathInput, forget });
   function renderRuntimePaths() {
     forget("workspace");
-    $("runtime-paths").replaceChildren(pathInput("工作区文件夹", workspace, (value) => { workspace = value; }, true, "workspace"));
+    const picker = pathInput("工作区文件夹", workspace, value => { workspace = value; }, true, "workspace");
+    const hint = node("p", "更改工作区后，点击「保存并应用」即可切换。切换会结束正在运行的任务和语音输入。");
+    hint.id = "workspace-path-hint";
+    const control = picker.children[0].children[0];
+    control.setAttribute("aria-describedby", `${control.getAttribute("aria-describedby")} ${hint.id}`);
+    $("runtime-paths").replaceChildren(picker, hint);
   }
   function rewriteReferences(oldProvider, oldModel, replacement) {
     const matches = (ref) => ref?.provider === oldProvider && (oldModel === undefined || ref.model === oldModel);

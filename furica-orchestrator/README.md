@@ -69,8 +69,8 @@ Orchestrator 保持未就绪，不发布候选实例；排除故障后再次保�
 迁移保留会话与任务表，失败时回滚表结构、数据和版本。
 版本 4 的模型目录直接迁移。旧单模型配置按原端点、模型名和凭证转换为默认供应商及模型。
 直接修改数据库只改变保存配置，不会立即更新运行实例；显式 reload 才应用。
-模型、STT/TTS、ACP、提示词以及相关运行限制支持整体重建。
-修改 `workspace`、`limits.channel_capacity` 或 `limits.context_max_bytes` 时，整次更新被拒绝，返回 `restart_required` 和具体字段。
+工作区、模型、STT/TTS、ACP、提示词以及相关运行限制支持整体重建。更换工作区时先检查新目录，应用时结束旧任务和语音通道，后续任务使用新目录。
+修改 `limits.channel_capacity` 或 `limits.context_max_bytes` 时，整次更新被拒绝，返回 `restart_required` 和具体字段。
 显式 reload 遇到这些变化也会拒绝应用，但不撤销外部已经写入的 SQL。
 凭证直接从本次配置读取；供应商配置使用 `api_key`。
 更换模型后保留历史的通用消息。协议专属 continuation 由供应商 ID、协议、地址、模型与协议设置自动标识来源；来源不兼容时，Orchestrator 为新任务移除旧 continuation 及依赖它的推理摘要。

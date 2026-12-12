@@ -47,6 +47,18 @@ impl Orchestrator {
         config.validate()?;
         self.check_startup_configuration(&config)?;
         let current = self.components.current();
+        if current.config.workspace != config.workspace {
+            let workspace = config.workspace.clone();
+            let available = tokio::task::spawn_blocking(move || workspace.is_dir())
+                .await
+                .unwrap_or(false);
+            if !available {
+                return Err(Error::configuration(
+                    "workspace",
+                    "无法访问此工作区，请选择仍可访问的文件夹。",
+                ));
+            }
+        }
         // Catalog and selection updates preserve live tasks, audio and Agent resources.
         let mut active = serde_json::to_value(&current.config).map_err(|_| Error::config())?;
         let mut next = serde_json::to_value(&config).map_err(|_| Error::config())?;
@@ -93,12 +105,7 @@ impl Orchestrator {
     fn check_startup_configuration(&self, candidate: &OrchestratorConfig) -> Result<()> {
         let current = self.components.current();
         let active = &current.config;
-        let changed = if active.workspace != candidate.workspace {
-            Some((
-                "workspace",
-                "修改此启动配置需要重启，请恢复当前值后保存其他设置。",
-            ))
-        } else if active.limits.channel_capacity != candidate.limits.channel_capacity {
+        let changed = if active.limits.channel_capacity != candidate.limits.channel_capacity {
             Some((
                 "limits.channel_capacity",
                 "修改此启动配置需要重启，请恢复当前值后保存其他设置。",
