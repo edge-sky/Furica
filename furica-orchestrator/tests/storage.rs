@@ -573,6 +573,37 @@ fn v4_configuration(
 }
 
 #[test]
+fn early_v4_single_model_keeps_its_endpoint_and_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v4.sqlite");
+    let config = config(dir.path());
+    let db = v4_configuration(&path, &config);
+    db.execute(
+        "DELETE FROM host_configuration WHERE key LIKE 'models.%'",
+        [],
+    )
+    .unwrap();
+    let provider = &config.models.providers[0];
+    let old = json!({"protocol":provider.protocol,"endpoint":provider.endpoint(),"model":"test",
+        "api_key":provider.api_key,"isolation_scope":"legacy","connect_timeout_ms":1000,
+        "max_tokens_field":"max_tokens","supports_reasoning_effort":false});
+    for (field, value) in old.as_object().unwrap() {
+        db.execute(
+            "INSERT INTO host_configuration VALUES(?1,?2)",
+            rusqlite::params![format!("model.{field}"), value.to_string()],
+        )
+        .unwrap();
+    }
+    let (_, migrated) = ConfigStore::open(&path, None).unwrap();
+    let selected = migrated.models.selected("reply").unwrap();
+    let (restored, model) = migrated.models.resolve(selected).unwrap();
+    assert_eq!(restored.endpoint(), provider.endpoint());
+    assert!(restored.api_key == provider.api_key);
+    assert_eq!(model.id, "test");
+    assert_eq!(selected.provider, "legacy");
+}
+
+#[test]
 fn old_database_is_rejected_without_mutation() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("old.sqlite");

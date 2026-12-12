@@ -18,6 +18,7 @@ pub(super) fn read_config(db: &Connection) -> Result<OrchestratorConfig> {
         if matches!(
             key.as_str(),
             "instructions"
+                | "speech.vad_model"
                 | "limits.connect_timeout_ms"
                 | "limits.idle_timeout_ms"
                 | "http.listen"
@@ -45,8 +46,59 @@ pub(super) fn read_config(db: &Connection) -> Result<OrchestratorConfig> {
                 .or_insert_with(|| Value::Object(Map::new()));
         }
     }
+    if let Some(old) = document
+        .as_object_mut()
+        .and_then(|root| root.remove("model"))
+    {
+        if document.get("models").is_some() {
+            return Err(Error::config());
+        }
+        if !old.is_null() {
+            document["models"] = single_model(old)?;
+        }
+    }
     let config: OrchestratorConfig =
         serde_json::from_value(document).map_err(|_| Error::config())?;
     config.validate()?;
     Ok(config)
+}
+
+// Early v4 builds stored the complete endpoint for one model. Newer builds
+// store a provider base URL and select a catalog model for each purpose.
+fn single_model(value: Value) -> Result<Value> {
+    use crate::configuration::application::ModelProtocol;
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct LegacyModel {
+        protocol: ModelProtocol,
+        endpoint: String,
+        model: String,
+        #[serde(default)]
+        isolation_scope: Option<String>,
+        api_key: String,
+        connect_timeout_ms: u64,
+        max_tokens_field: String,
+        #[serde(default)]
+        supports_reasoning_effort: bool,
+    }
+    let model: LegacyModel = serde_json::from_value(value).map_err(|_| Error::config())?;
+    let suffix = match model.protocol {
+        ModelProtocol::OpenaiCompatible => "/chat/completions",
+        ModelProtocol::OpenaiResponses => "/responses",
+        ModelProtocol::Anthropic => "/messages",
+    };
+    let base_url = model
+        .endpoint
+        .trim_end_matches('/')
+        .strip_suffix(suffix)
+        .ok_or_else(Error::config)?;
+    let provider_id = model
+        .isolation_scope
+        .filter(|id| !id.trim().is_empty())
+        .unwrap_or_else(|| "default".into());
+    Ok(serde_json::json!({
+        "providers":[{"id":provider_id,"name":provider_id,"protocol":model.protocol,"base_url":base_url,"api_key":model.api_key,"connect_timeout_ms":model.connect_timeout_ms,
+        "models":[{"id":model.model,"max_tokens_field":model.max_tokens_field,"supports_reasoning_effort":model.supports_reasoning_effort}]}],
+        "default":{"provider":provider_id,"model":model.model}
+    }))
 }
