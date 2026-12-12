@@ -69,6 +69,7 @@ async fn text_runs_model_tools_after_message_delivery_is_durable() {
                     .unwrap();
                 assert_eq!(page["total"], 1);
                 assert_eq!(page["items"][0]["sessionId"], remote);
+                assert_eq!(page["items"][0]["agent_reply"], "task completed");
                 assert_eq!(
                     orchestrator
                         .page(Some("other".into()), "runs".into(), 0, 1)

@@ -177,7 +177,9 @@ export function renderRecord(resource, record, old) {
   const tags = run ? record.tags ?? [] : [];
   const heading = textElement("strong", [title, ...tags.map(tag => `#${tag}`)].join(" · "), "record-name");
   const metadata = textElement("p", undefined, "record-meta");
-  metadata.append(textElement("span", status(record.state), `record-status state-${record.state?.toLowerCase()}`));
+  const ended = run && record.state === "completed" && record.stop_reason === "end_turn";
+  metadata.append(textElement("span", ended ? "轮次结束" : status(record.state), `record-status state-${record.state?.toLowerCase()}`));
+  if (run && record.stop_reason) metadata.append(textElement("span", `停止原因 · ${record.stop_reason}`));
   const time = timestamp(record.updated_at_ms || record.created_at_ms);
   if (time) metadata.append(time);
   if (!run && record.title && record.name && record.title !== record.name) metadata.append(textElement("span", record.name));
@@ -194,7 +196,16 @@ export function renderRecord(resource, record, old) {
   if (binding) history = article.agentHistoryKey === binding ? article.agentHistory : agentHistory(record);
   article.agentHistoryKey = binding;
   article.agentHistory = history;
-  article.replaceChildren(heading, metadata, ...history, ...fields);
+  const result = [];
+  if (run && record.error) {
+    result.push(textElement("strong", "调用错误", "run-error"),
+      textElement("p", record.error, "detail-text run-error"));
+  }
+  if (run && record.agent_reply && record.agent_reply !== record.error) {
+    result.push(textElement("strong", "Agent 返回原文", "run-reply-label"),
+      textElement("p", record.agent_reply, "detail-text run-reply"));
+  }
+  article.replaceChildren(heading, metadata, ...result, ...history, ...fields);
   restoreDetails(article, expanded);
   return article;
 }

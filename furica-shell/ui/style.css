@@ -158,7 +158,9 @@ details[open] > summary::after { content: "−"; }
 .record-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; color: var(--muted); font-size: var(--type-meta); }
 .record-status { font-weight: 550; color: var(--muted); }
 .record-status:is(.state-running, .state-in_progress) { color: var(--primary); }
-.record-status.state-failed { color: var(--negative); }
+.record-status.state-failed, .run-error { color: var(--negative); }
+.record > strong.run-error, .run-reply-label { font-size: var(--type-meta); }
+.record > p.detail-text { margin: 0; max-height: 36vh; overflow: auto; user-select: text; line-height: 1.6; }
 .detail-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .diagnostic { max-width: 100%; font-size: var(--type-meta); white-space: normal; }
 .diagnostic summary { width: fit-content; max-width: 100%; color: var(--muted); background: var(--ground); overflow-wrap: anywhere; }

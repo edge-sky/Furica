@@ -91,6 +91,7 @@ impl ConfigStore {
         if (4..=8).contains(&version) {
             super::migrate_journal::clear_agent_history(&tx)?;
         }
+        super::journal::ensure_completion_index(&tx)?;
         let config = match (initialized(&tx)?, initial) {
             (true, Some(_)) => {
                 return Err(already_initialized());

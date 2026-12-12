@@ -919,3 +919,22 @@ test("an escalated form keeps its draft across updates, submits typed values and
   await ui.flush();
   assert.equal(panel.hidden,true);
 });
+
+test("Agent calls show literal errors and replies even for end_turn without requesting remote history", async () => {
+  const error = "session/new (-32000): <sign in required>";
+  const reply = "Warning: model metadata not found\n\nmodel is not supported";
+  const items = [
+    {id:"a", agent_id:"codex", state:"interrupted", error},
+    {id:"b", agent_id:"codex", sessionId:"old", state:"completed", stop_reason:"end_turn", agent_reply:reply},
+  ];
+  const ui = await page(op => op === "runs" ? {items,total:2} : null);
+  await ui.tab("runs");
+  const [first,second] = ui.get("records").children;
+  const has = (root, text) => Boolean(findElement(root, e => e.textContent === text));
+  assert.ok(has(first, error));
+  assert.ok(has(second, "轮次结束"));
+  assert.ok(has(second, "停止原因 · end_turn"));
+  assert.ok(has(second, reply));
+  assert.ok(!has(second, "调用错误"));
+  assert.ok(!ui.calls.some(c => c.operation === "agent_history"));
+});

@@ -69,7 +69,7 @@ pub struct Run {
     #[serde(skip)]
     pub(crate) prompt_hash: Option<u64>,
     pub state: RunState,
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub stop_reason: Option<String>,
     pub created_at_ms: u64,
@@ -444,6 +444,10 @@ mod tests {
             started_at_ms: Some(now_ms()),
             finished_at_ms: None,
         };
+        let mut failed = run.clone();
+        assert!(failed.interrupt("session/new: rejected".into()));
+        let restored: Run = serde_json::from_value(serde_json::to_value(&failed).unwrap()).unwrap();
+        assert_eq!(restored.error.as_deref(), Some("session/new: rejected"));
         assert!(run.finish(RunOutcome {
             state: RunState::Completed,
             summary: "done".into(),

@@ -163,7 +163,7 @@ impl JournalStore {
                 "SELECT document FROM {table} WHERE {filter} ORDER BY {order} LIMIT ?2 OFFSET ?3"
             ))
             .map_err(|_| Error::storage())?;
-        let items: Vec<Value> = stmt
+        let mut items: Vec<Value> = stmt
             .query_map(params![tag, limit_sql, offset_sql], |r| {
                 r.get::<_, String>(0)
             })
@@ -173,6 +173,9 @@ impl JournalStore {
                     .map_err(|_| Error::storage())
             })
             .collect::<Result<_>>()?;
+        if resource == "runs" && !items.is_empty() {
+            attach_agent_results(&tx, &mut items)?;
+        }
         Ok(json!({"items":items,"offset":offset,"limit":limit,"total":total}))
     }
     pub fn finish_delivery(&self, stream: Uuid) -> Result<()> {
@@ -184,6 +187,45 @@ impl JournalStore {
             .map_err(|_| Error::storage())?;
         Ok(())
     }
+}
+
+pub(super) fn ensure_completion_index(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE INDEX IF NOT EXISTS acp_completion_run ON messages(
+            json_extract(document,'$.content.Model.ExecutionContext.acp_completed.run_id'))
+         WHERE json_extract(document,'$.content.Model.ExecutionContext.acp_completed.run_id') IS NOT NULL;"
+    ).map_err(|_| Error::storage())
+}
+
+// Reuse the public completion already stored by Router, including for earlier runs.
+// One query per page, without loading prompts or contacting the original agent.
+fn attach_agent_results(db: &Connection, items: &mut [Value]) -> Result<()> {
+    let mut runs: std::collections::HashMap<String, &mut Value> = items
+        .iter_mut()
+        .filter_map(|run| Some((run["id"].as_str()?.to_owned(), run)))
+        .collect();
+    let ids = json!(runs.keys().collect::<Vec<_>>());
+    let mut stmt = db.prepare(
+        "SELECT json_extract(document,'$.content.Model.ExecutionContext.acp_completed')
+         FROM messages WHERE json_extract(document,'$.content.Model.ExecutionContext.acp_completed.run_id')
+         IN (SELECT value FROM json_each(?1))"
+    ).map_err(|_| Error::storage())?;
+    let mut rows = stmt
+        .query([ids.to_string()])
+        .map_err(|_| Error::storage())?;
+    while let Some(row) = rows.next().map_err(|_| Error::storage())? {
+        let document: String = row.get(0).map_err(|_| Error::storage())?;
+        let event: Value = serde_json::from_str(&document).map_err(|_| Error::storage())?;
+        if let Some(run) = event["run_id"].as_str().and_then(|id| runs.get_mut(id)) {
+            if let Some(text) = event["result"]["text"].as_str().filter(|s| !s.is_empty()) {
+                run["agent_reply"] = json!(text);
+            }
+            if run["error"].is_null() && event["error"].is_string() {
+                run["error"] = event["error"].clone();
+            }
+        }
+    }
+    Ok(())
 }
 
 fn read_records<T: DeserializeOwned>(db: &Connection, table: &str, filter: &str) -> Result<Vec<T>> {
