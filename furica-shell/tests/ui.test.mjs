@@ -690,25 +690,28 @@ test("known agents use status cards and the manual connection collapses after sa
     input.checked = checked; input.onchange();
   };
   assert.equal(list.children.length, 5);
-  assert.ok(has(card("Claude"), "未检测"));
-  assert.ok(has(card("Codex"), "不可用"));
+  assert.ok(has(card("Claude"), "未找到 ACP 适配器 claude-agent-acp。"));
+  assert.ok(has(card("Claude"), "npm install -g @agentclientprotocol/claude-agent-acp"));
+  assert.ok(has(card("Codex"), "已检测到 CLI，未找到 ACP 适配器 codex-acp。"));
+  assert.ok(has(card("Codex"), "npm install -g @agentclientprotocol/codex-acp"));
+  assert.match(ui.get("acp-feedback").textContent, /找到 2 个可用/);
   assert.ok(!has(card("Claude"), "删除"));
   assert.ok(!has(card("OpenCode"), "ACP 可执行文件"));
   assert.ok(has(card("existing"), "删除"));
   assert.equal(labelControl(card("OpenCode"), "启用").getAttribute("role"), "switch");
   check("OpenCode", "启用", true);
-  namedButton(card("OpenCode"), "默认").onclick();
+  namedButton(card("OpenCode"), "设为默认").onclick();
   check("OpenCode", "启用", false);
-  assert.equal(namedButton(card("OpenCode"), "默认").hidden, true);
+  assert.equal(namedButton(card("OpenCode"), "设为默认").hidden, true);
   assert.equal(namedButton(card("existing"), "默认").getAttribute("aria-pressed"), "true");
   check("OpenCode", "启用", true);
-  namedButton(card("OpenCode"), "默认").onclick();
+  namedButton(card("OpenCode"), "设为默认").onclick();
   assert.equal(saved.acp.agent_id, "existing");
   await ui.get("config-save").onclick();
   assert.equal(saved.acp.agent_id, "opencode");
   assert.deepEqual(saved.acp.args, ["acp"]);
   assert.equal(namedButton(card("OpenCode"), "默认").getAttribute("aria-pressed"), "true");
-  assert.equal(namedButton(card("existing"), "默认").getAttribute("aria-pressed"), "false");
+  assert.equal(namedButton(card("existing"), "设为默认").getAttribute("aria-pressed"), "false");
   assert.ok(!has(card("OpenCode"), "删除"));
   ui.get("acp-connect").onclick();
   const form = ui.get("acp-manual");
@@ -727,6 +730,39 @@ test("known agents use status cards and the manual connection collapses after sa
   await ui.get("config-save").onclick();
   assert.equal(saved.acp_fallbacks.length, 1);
   assert.equal(card("custom"), undefined);
+});
+
+test("ACP recheck distinguishes permission problems, keeps drafts and recovers from failure", async () => {
+  const codex = { name: "Codex", agent_id: "codex", binary: "codex-acp", args: [], installed: true, binary_found: true, command: null };
+  let fail = false;
+  const ui = await page((op) => {
+    if (op === "configuration") return { workspace: "/workspace" };
+    if (op === "acp_detect") {
+      if (fail) throw new Error("detection failed");
+      return [codex, { name: "Gemini CLI", agent_id: "gemini", binary: "gemini", installed: false, command: null }];
+    }
+  });
+  await ui.get("settings").onclick();
+  const list = ui.get("acp-agents"), retry = ui.get("acp-detect");
+  const has = (text) => Boolean(findElement(list, (e) => e.textContent === text));
+  assert.ok(has("已找到 codex-acp，请检查文件的执行权限。"));
+  assert.ok(has("未找到 gemini。请安装 CLI 或检查 PATH。"));
+  assert.ok(!has("安装指引"));
+  ui.get("acp-connect").onclick();
+  const id = labelControl(ui.get("acp-manual"), "Agent ID");
+  edit(id, "my-agent");
+  fail = true;
+  await retry.onclick();
+  assert.match(ui.get("acp-feedback").textContent, /检测失败/);
+  assert.equal(retry.disabled, false);
+  assert.equal(list.children.length, 2);
+  fail = false;
+  codex.command = "/bin/codex-acp";
+  await retry.onclick();
+  assert.equal(labelControl(list.children[0], "启用").checked, false);
+  assert.match(ui.get("acp-feedback").textContent, /找到 1 个可用/);
+  assert.equal(labelControl(ui.get("acp-manual"), "Agent ID").value, "my-agent");
+  assert.ok(!ui.calls.some(c => c.operation === "configuration_save"));
 });
 
 test("Agent details are fetched on demand for the selected invocation and cleared on collapse", async () => {

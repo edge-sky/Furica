@@ -47,14 +47,16 @@ fn detect_in(paths: &[PathBuf]) -> Value {
         ("OpenCode", "opencode", "opencode", &["acp"]),
     ] {
         let command = executable(paths, binary);
-        let installed = command.is_some()
-            || paths
+        let present = |name: &str| {
+            paths
                 .iter()
-                .filter(|dir| dir.is_absolute())
-                .any(|dir| [binary, id].iter().any(|name| dir.join(name).is_file()));
+                .any(|dir| dir.is_absolute() && dir.join(name).is_file())
+        };
+        let binary_found = command.is_some() || present(binary);
+        let installed = binary_found || (binary != id && present(id));
         agents.push(json!({
             "name": name, "agent_id": id, "binary": binary, "args": args,
-            "command": command, "installed": installed,
+            "command": command, "installed": installed, "binary_found": binary_found,
         }));
     }
     Value::Array(agents)
@@ -81,8 +83,10 @@ mod tests {
         assert_eq!(found[0]["agent_id"], "claude");
         assert!(found[0]["command"].is_string());
         assert_eq!(found[1]["installed"], true);
+        assert_eq!(found[1]["binary_found"], false);
         assert!(found[1]["command"].is_null());
         assert_eq!(found[2]["installed"], true);
+        assert_eq!(found[2]["binary_found"], true);
         assert!(found[2]["command"].is_null());
         assert_eq!(found[3]["args"], json!(["acp"]));
         let missing = detect_in(&[]);
