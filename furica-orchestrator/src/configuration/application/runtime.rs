@@ -1,14 +1,14 @@
 //! Validate orchestrator-assembled runtime parameters before handing them to Executor.
 use crate::{Error, Result};
-use furica_executor::sessions::{AgentBinding, SessionLimits};
+use furica_executor::conversation::{AgentBinding, AgentLimits};
 use std::{collections::HashSet, time::Duration};
 
-pub fn validate_session_limits(limits: &SessionLimits) -> Result<()> {
+pub fn validate_agent_limits(limits: &AgentLimits) -> Result<()> {
     use super::validation::ensure;
     ensure(
-        (1..=64).contains(&limits.max_acp_sessions),
-        "limits.max_acp_sessions",
-        "ACP 最大会话数须为 1–64。",
+        (1..=64).contains(&limits.max_agent_connections),
+        "limits.max_agent_connections",
+        "ACP 最大并发连接数须为 1–64。",
     )?;
     ensure(
         (1..=1024).contains(&limits.max_runs),
@@ -24,11 +24,11 @@ pub fn validate_session_limits(limits: &SessionLimits) -> Result<()> {
     Ok(())
 }
 
-pub fn validate_agents(agents: &[AgentBinding], limits: &SessionLimits) -> Result<()> {
+pub fn validate_agents(agents: &[AgentBinding], limits: &AgentLimits) -> Result<()> {
     if agents.is_empty() {
         return Ok(());
     }
-    validate_session_limits(limits)?;
+    validate_agent_limits(limits)?;
     let mut ids = HashSet::new();
     for agent in agents {
         if agent.id.trim().is_empty() || !ids.insert(&agent.id) || agent.workspaces.is_empty() {

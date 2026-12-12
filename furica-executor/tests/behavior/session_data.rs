@@ -1,5 +1,5 @@
-use super::{limits, setup, task_fixture::FakeExecutor, wait_run};
-use furica_executor::{sessions::*, text_model::*};
+use super::{OrchestratorExecution, limits, setup, task_fixture::FakeExecutor, wait_run};
+use furica_executor::{conversation::*, text_model::*};
 use serde_json::json;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -7,28 +7,17 @@ use uuid::Uuid;
 #[tokio::test]
 async fn delivery_is_retained_ordered_and_only_acknowledged_tasks_start() {
     let (manager, fake, _dir) = setup(limits());
-    let id = manager.create_session().unwrap().id;
-    let first = manager.prepare_start(id, "first", "first".into()).unwrap();
+    let first = manager.prepare_start("first", "first".into()).unwrap();
     let (sequence, messages) = manager.pending_messages().unwrap().unwrap();
-    assert!(matches!(&messages[0], SessionEvent::SessionChanged(_)));
-    assert_eq!(manager.pending_messages().unwrap().unwrap().0, sequence);
+    let prepared = sequence;
     assert!(manager.acknowledge_messages(sequence + 1).is_err());
     assert!(fake.prompts.lock().unwrap().is_empty());
-    manager.acknowledge_messages(sequence).unwrap();
-    let (prepared, messages) = manager.pending_messages().unwrap().unwrap();
     assert!(
         messages
             .iter()
-            .any(|e| matches!(e,SessionEvent::MessageRecorded(m) if m.id==first.input_message_id))
+            .any(|e| matches!(e,JournalEvent::RunChanged { run } if run.id==first.id && run.session_id.is_none()))
     );
-    assert!(
-        messages
-            .iter()
-            .any(|e| matches!(e,SessionEvent::AcpSessionChanged(a) if a.id==first.acp_session_id))
-    );
-    let later = manager
-        .prepare_continue(id, "second", first.acp_session_id, "second".into())
-        .unwrap();
+    let later = manager.prepare_start("second", "second".into()).unwrap();
     manager.acknowledge_messages(prepared).unwrap();
     wait_run(&manager, first.id).await;
     manager.acknowledge_messages(prepared).unwrap();
@@ -46,17 +35,16 @@ async fn delivery_is_retained_ordered_and_only_acknowledged_tasks_start() {
 #[tokio::test]
 async fn context_import_interrupts_unfinished_work_without_replay() {
     let (manager, _, dir) = setup(limits());
-    let id = manager.create_session().unwrap().id;
-    let run = manager.prepare_start(id, "one", "work".into()).unwrap();
+    let run = manager.prepare_start("one", "work".into()).unwrap();
     let data = manager.snapshot().unwrap();
     let (executor, fake) = FakeExecutor::new();
     let imported =
-        SessionManager::new(data, Arc::new(executor), dir.path().into(), limits()).unwrap();
+        Conversation::new(data, Arc::new(executor), dir.path().into(), limits()).unwrap();
     assert_eq!(imported.run(run.id).unwrap().state, RunState::Interrupted);
     let (_, messages) = imported.pending_messages().unwrap().unwrap();
     assert!(
         messages.iter().any(
-            |e| matches!(e,SessionEvent::RunChanged{run:r,..} if r.state==RunState::Interrupted)
+            |e| matches!(e,JournalEvent::RunChanged{run:r,..} if r.state==RunState::Interrupted)
         )
     );
     super::acknowledge_all(&imported).unwrap();
@@ -64,16 +52,16 @@ async fn context_import_interrupts_unfinished_work_without_replay() {
 }
 
 #[tokio::test]
-async fn delivery_acknowledgement_never_restarts_cancelled_or_archived_work() {
+async fn delivery_acknowledgement_never_restarts_cancelled_or_stopped_work() {
     let (manager, fake, _dir) = setup(limits());
-    let id = manager.create_session().unwrap().id;
-    let first = manager.prepare_start(id, "first", "first".into()).unwrap();
-    manager.cancel_run(id, first.acp_session_id).unwrap();
+    let first = manager.prepare_start("first", "first".into()).unwrap();
+    manager.cancel_run(first.id).unwrap();
     super::acknowledge_all(&manager).unwrap();
-    let second = manager
-        .prepare_start(id, "second", "second".into())
+    let second = manager.prepare_start("second", "second".into()).unwrap();
+    manager
+        .shutdown(std::time::Duration::from_secs(1))
+        .await
         .unwrap();
-    manager.archive_session(id).unwrap();
     super::acknowledge_all(&manager).unwrap();
     assert_eq!(manager.run(first.id).unwrap().state, RunState::Cancelled);
     assert_eq!(manager.run(second.id).unwrap().state, RunState::Cancelled);
@@ -83,35 +71,39 @@ async fn delivery_acknowledgement_never_restarts_cancelled_or_archived_work() {
 #[test]
 fn pending_delivery_is_not_evicted_when_orchestrator_falls_behind() {
     let (manager, _, _dir) = setup(limits());
-    let id = manager.create_session().unwrap().id;
     for i in 0..300 {
-        manager.rename_session(id, format!("name-{i}")).unwrap();
+        manager
+            .append_message(
+                MessageSource::UserText,
+                ModelMessage::User(format!("message-{i}")),
+                MessageState::Complete,
+            )
+            .unwrap();
     }
-    for expected in 1..=301 {
+    for expected in 1..=300 {
         let (sequence, _) = manager.pending_messages().unwrap().unwrap();
         assert_eq!(sequence, expected);
         manager.acknowledge_messages(sequence).unwrap();
     }
     assert!(manager.pending_messages().unwrap().is_none());
-    assert_eq!(manager.session(id).unwrap().name, "name-299");
+    assert_eq!(manager.main_history().unwrap().len(), 300);
 }
 
 #[test]
-fn failed_scheduling_retains_the_group_for_acknowledgement_retry() {
+fn failed_admission_leaves_no_orphan_run_and_retry_executes_once() {
     let (manager, fake, _dir) = setup(limits());
-    let id = manager.create_session().unwrap().id;
-    let run = manager.prepare_start(id, "retry", "task".into()).unwrap();
-    manager.acknowledge_messages(1).unwrap();
-    assert!(manager.acknowledge_messages(2).is_err()); // no Tokio runtime
-    assert_eq!(manager.pending_messages().unwrap().unwrap().0, 2);
+    assert!(manager.prepare_start("retry", "task".into()).is_err()); // no Tokio runtime
+    assert!(manager.pending_messages().unwrap().is_none());
+    assert!(manager.recent_runs(1).unwrap().is_empty());
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
         .block_on(async {
-            manager.acknowledge_messages(2).unwrap();
+            let run = manager.prepare_start("retry", "task".into()).unwrap();
+            manager.acknowledge_messages(1).unwrap();
             wait_run(&manager, run.id).await;
-            manager.acknowledge_messages(2).unwrap();
+            manager.acknowledge_messages(1).unwrap();
             assert_eq!(fake.prompts.lock().unwrap().len(), 1);
             manager
                 .shutdown(std::time::Duration::from_secs(1))
@@ -120,35 +112,22 @@ fn failed_scheduling_retains_the_group_for_acknowledgement_retry() {
         });
 }
 
-#[test]
-fn orchestrator_acp_queries_are_scoped_and_do_not_start_execution() {
+#[tokio::test]
+async fn orchestrator_acp_queries_are_run_scoped_and_do_not_start_execution() {
     let (manager, fake, _dir) = setup(limits());
-    let first = manager.create_session().unwrap().id;
-    let second = manager.create_session().unwrap().id;
-    let run = manager
-        .prepare_start(first, "first", "first".into())
-        .unwrap();
-    manager
-        .prepare_start(second, "second", "second".into())
-        .unwrap();
-    let contexts = manager.acp_sessions(first).unwrap();
-    assert_eq!(contexts.len(), 1);
-    assert_eq!(contexts[0].id, run.acp_session_id);
-    let status = manager.status(first, run.acp_session_id).unwrap();
-    assert_eq!(status.runs[0].state, RunState::Prepared);
+    let run = manager.prepare_start("first", "first".into()).unwrap();
+    let status = manager.status(run.id).unwrap();
+    assert_eq!(status.run.state, RunState::Prepared);
     assert!(status.pending_questions.is_empty());
-    assert!(manager.status(second, run.acp_session_id).is_err());
-    assert!(manager.acp_sessions(Uuid::new_v4()).is_err());
+    assert!(manager.status(Uuid::new_v4()).is_err());
     assert!(fake.prompts.lock().unwrap().is_empty());
 }
 
 #[test]
 fn orchestrator_context_preserves_sources_continuations_order_and_tool_results() {
     let (manager, _, _dir) = setup(limits());
-    let id = manager.create_session().unwrap().id;
     manager
         .append_message(
-            id,
             MessageSource::UserVoice {
                 stt: Some("stt-a".into()),
             },
@@ -156,8 +135,6 @@ fn orchestrator_context_preserves_sources_continuations_order_and_tool_results()
             MessageState::Complete,
         )
         .unwrap();
-    assert_eq!(manager.session(id).unwrap().name, "检查这个项目");
-    manager.rename_session(id, "指定名称".into()).unwrap();
     let assistant = AssistantMessage {
         content: vec![ModelContent::ToolCall(
             furica_executor::text_model::ToolCall {
@@ -173,7 +150,6 @@ fn orchestrator_context_preserves_sources_continuations_order_and_tool_results()
     };
     manager
         .append_message(
-            id,
             MessageSource::Model {
                 source: "model-a".into(),
             },
@@ -183,7 +159,6 @@ fn orchestrator_context_preserves_sources_continuations_order_and_tool_results()
         .unwrap();
     manager
         .append_message(
-            id,
             MessageSource::Tool {
                 name: Some("read".into()),
             },
@@ -195,7 +170,7 @@ fn orchestrator_context_preserves_sources_continuations_order_and_tool_results()
         )
         .unwrap();
     assert_eq!(
-        manager.main_history(id).unwrap(),
+        manager.main_history().unwrap(),
         vec![
             ModelMessage::User("检查这个项目".into()),
             ModelMessage::Assistant(assistant),
@@ -215,10 +190,10 @@ fn orchestrator_context_preserves_sources_continuations_order_and_tool_results()
     while let Some((sequence, events)) = manager.pending_messages().unwrap() {
         for event in events {
             match event {
-                SessionEvent::MessageRecorded(m) => {
+                JournalEvent::MessageRecorded(m) => {
                     received_messages.insert(m.id, serde_json::to_value(m).unwrap());
                 }
-                SessionEvent::ToolCallRecorded(t) => {
+                JournalEvent::ToolCallRecorded(t) => {
                     received_tools.insert(t.id, serde_json::to_value(t).unwrap());
                 }
                 _ => (),
@@ -244,33 +219,16 @@ fn orchestrator_context_preserves_sources_continuations_order_and_tool_results()
             .all(|m| m[0].sequence < m[1].sequence)
     );
     let mut broken = data.clone();
-    broken.messages[0].session_id = Uuid::new_v4();
+    broken.messages[0].role = MessageRole::System;
     assert!(broken.validate().is_err());
     let mut broken = data.clone();
     broken.messages[1].sequence = broken.messages[0].sequence;
     assert!(broken.validate().is_err());
-    manager.archive_session(id).unwrap();
-    assert!(
-        manager
-            .prepare_start(id, "archived", "work".into())
-            .is_err()
-    );
-    assert!(
-        manager
-            .append_message(
-                id,
-                MessageSource::UserText,
-                ModelMessage::User("next".into()),
-                MessageState::Complete
-            )
-            .is_err()
-    );
 }
 
 #[test]
 fn a_rejected_tool_batch_leaves_no_partial_records_and_completed_ids_can_be_reused() {
     let (manager, _, _dir) = setup(limits());
-    let id = manager.create_session().unwrap().id;
     let call = furica_executor::text_model::ToolCall {
         call_id: "call-1".into(),
         name: "read".into(),
@@ -285,7 +243,6 @@ fn a_rejected_tool_batch_leaves_no_partial_records_and_completed_ids_can_be_reus
     assert!(
         manager
             .append_message(
-                id,
                 MessageSource::Model {
                     source: "model".into()
                 },
@@ -299,7 +256,6 @@ fn a_rejected_tool_batch_leaves_no_partial_records_and_completed_ids_can_be_reus
     for value in ["first", "second"] {
         manager
             .append_message(
-                id,
                 MessageSource::Model {
                     source: "model".into(),
                 },
@@ -309,7 +265,6 @@ fn a_rejected_tool_batch_leaves_no_partial_records_and_completed_ids_can_be_reus
             .unwrap();
         manager
             .append_message(
-                id,
                 MessageSource::Tool {
                     name: Some("read".into()),
                 },
@@ -331,14 +286,11 @@ fn a_rejected_tool_batch_leaves_no_partial_records_and_completed_ids_can_be_reus
 #[tokio::test(flavor = "multi_thread")]
 async fn concurrent_preparation_and_message_acknowledgements_execute_once() {
     let (manager, fake, _dir) = setup(limits());
-    let id = manager.create_session().unwrap().id;
     let mut workers = Vec::new();
     for _ in 0..16 {
         let manager = manager.clone();
         workers.push(tokio::spawn(async move {
-            manager
-                .prepare_start(id, "same", "one command".into())
-                .unwrap()
+            manager.prepare_start("same", "one command".into()).unwrap()
         }));
     }
     let mut ids = std::collections::HashSet::new();
@@ -364,4 +316,45 @@ async fn concurrent_preparation_and_message_acknowledgements_execute_once() {
         .shutdown(std::time::Duration::from_secs(1))
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn a_retried_acp_request_keeps_its_receipt_when_the_only_slot_is_occupied() {
+    use furica_executor::tasks::{
+        AcpOperation, TaskCallback, TaskEvent, TaskRequest, TaskScheduler,
+    };
+
+    struct Sink;
+    #[async_trait::async_trait]
+    impl TaskCallback for Sink {
+        async fn event(&self, _: Uuid, _: TaskEvent) -> furica_executor::Result<()> {
+            Ok(())
+        }
+    }
+    let (manager, fake, _dir) = setup(limits());
+    let scheduler = TaskScheduler::new(1).unwrap();
+    let agent = &manager.agents()[0];
+    let submit = |key: &str, prompt: &str| {
+        scheduler.submit(
+            TaskRequest::Acp {
+                conversation: manager.clone(),
+                operation: AcpOperation::Run {
+                    request_key: key.into(),
+                    agent_id: agent.id.clone(),
+                    workspace_id: agent.workspaces[0].id.clone(),
+                    prompt: prompt.into(),
+                    tags: Default::default(),
+                },
+            },
+            Arc::new(Sink),
+        )
+    };
+    let id = submit("same", "one").unwrap();
+    assert_eq!(submit("same", "one").unwrap(), id);
+    assert!(submit("same", "different").is_err());
+    assert!(submit("other", "one").is_err());
+    assert_eq!(manager.recent_runs(10).unwrap().len(), 1);
+    super::acknowledge_all(&manager).unwrap();
+    wait_run(&manager, id).await;
+    assert_eq!(fake.prompts.lock().unwrap().len(), 1);
 }

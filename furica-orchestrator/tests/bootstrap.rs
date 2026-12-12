@@ -79,24 +79,10 @@ async fn embedded_bootstrap_loads_adapter_and_restores_history_after_shutdown() 
     .unwrap();
     let orchestrator = start_embedded(data.clone(), Some(initial)).await.unwrap();
     orchestrator.input("hello".into()).await.unwrap();
-    let id = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let page = orchestrator
-                .page(None, "sessions".into(), 0, 50)
-                .await
-                .unwrap();
-            if let Some(id) = page["items"][0]["id"].as_str() {
-                break id.parse().unwrap();
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let messages = orchestrator
-                .page(Some(id), "messages".into(), 0, 50)
+                .page(None, "messages".into(), 0, 50)
                 .await
                 .unwrap();
             if messages.to_string().contains("hello from adapter") {
@@ -116,7 +102,7 @@ async fn embedded_bootstrap_loads_adapter_and_restores_history_after_shutdown() 
     .unwrap();
     let restarted = start_embedded(data.clone(), None).await.unwrap();
     let messages = restarted
-        .page(Some(id), "messages".into(), 0, 50)
+        .page(None, "messages".into(), 0, 50)
         .await
         .unwrap();
     assert!(messages.to_string().contains("hello from adapter"));
@@ -126,14 +112,14 @@ async fn embedded_bootstrap_loads_adapter_and_restores_history_after_shutdown() 
         .unwrap()
         .unwrap();
     restarted.shutdown().await.unwrap();
-    let context = furica_orchestrator::infrastructure::sqlite::SessionStore::new(
+    let context = furica_orchestrator::infrastructure::sqlite::JournalStore::new(
         data.join("configuration.sqlite3"),
         64 * 1024 * 1024,
     )
-    .context(id)
+    .context()
     .unwrap();
     context.validate().unwrap();
-    assert_eq!(context.sessions.len(), 1);
+    assert!(context.messages.len() >= 2);
 }
 
 #[tokio::test]
@@ -166,7 +152,7 @@ async fn embedded_bootstrap_skips_the_prompt_without_a_model() {
     assert_eq!(error.code, "model_unavailable");
     assert_eq!(
         orchestrator
-            .page(None, "sessions".into(), 0, 50)
+            .page(None, "messages".into(), 0, 50)
             .await
             .unwrap()["total"],
         0

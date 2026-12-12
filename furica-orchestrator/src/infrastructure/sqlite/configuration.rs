@@ -39,7 +39,7 @@ impl ConfigStore {
         let version: u32 = tx
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .map_err(|_| Error::storage())?;
-        if !matches!(version, 0 | 4 | 5 | 6 | schema::VERSION) {
+        if !matches!(version, 0 | 4 | 5 | 6 | 7 | 8 | schema::VERSION) {
             return Err(Error::retryable(
                 "unsupported_database",
                 "database schema is incompatible with this orchestrator",
@@ -52,7 +52,7 @@ impl ConfigStore {
                 return Err(Error::storage());
             }
             schema::create_tables(&tx)?;
-            super::sessions::create_tables(&tx)?;
+            super::journal::create_tables(&tx)?;
         } else if version == 4 {
             // Validate before changing the schema. DDL, data and version commit together.
             let config = if initialized(&tx)? {
@@ -74,6 +74,22 @@ impl ConfigStore {
         }
         if matches!(version, 5 | 6) {
             schema::migrate_v6(&tx)?;
+        }
+        if matches!(version, 5..=7) {
+            let old_limit: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('host_configuration') WHERE name='max_acp_sessions')",
+                [], |row| row.get(0),
+            ).map_err(|_| Error::storage())?;
+            if old_limit {
+                tx.execute_batch("ALTER TABLE host_configuration RENAME COLUMN max_acp_sessions TO max_agent_connections")
+                    .map_err(|_| Error::storage())?;
+            }
+        }
+        if (4..=7).contains(&version) {
+            super::migrate_journal::migrate(&tx)?;
+        }
+        if (4..=8).contains(&version) {
+            super::migrate_journal::clear_agent_history(&tx)?;
         }
         let config = match (initialized(&tx)?, initial) {
             (true, Some(_)) => {
@@ -144,7 +160,7 @@ fn write_config(db: &Connection, config: &OrchestratorConfig) -> Result<()> {
         "INSERT INTO host_configuration(
             id,workspace,channel_capacity,inference_timeout_ms,
             max_history_messages,max_context_bytes,max_output_tokens,max_utterance_ms,
-            max_generated_audio_ms,max_acp_sessions,max_runs,question_timeout_ms,
+            max_generated_audio_ms,max_agent_connections,max_runs,question_timeout_ms,
             heartbeat_timeout_ms,upload_retry_limit,upload_retry_window_ms,context_max_bytes
         ) VALUES(1,?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
         params![
@@ -156,7 +172,7 @@ fn write_config(db: &Connection, config: &OrchestratorConfig) -> Result<()> {
             l.max_output_tokens,
             l.max_utterance_ms,
             l.max_generated_audio_ms,
-            l.max_acp_sessions,
+            l.max_agent_connections,
             l.max_runs,
             l.question_timeout_ms,
             l.heartbeat_timeout_ms,
@@ -198,7 +214,7 @@ fn read_config(db: &Connection) -> Result<OrchestratorConfig> {
             max_output_tokens: column(row, "max_output_tokens")?,
             max_utterance_ms: column(row, "max_utterance_ms")?,
             max_generated_audio_ms: column(row, "max_generated_audio_ms")?,
-            max_acp_sessions: column(row, "max_acp_sessions")?,
+            max_agent_connections: column(row, "max_agent_connections")?,
             max_runs: column(row, "max_runs")?,
             question_timeout_ms: column(row, "question_timeout_ms")?,
             heartbeat_timeout_ms: column(row, "heartbeat_timeout_ms")?,

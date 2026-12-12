@@ -2,15 +2,15 @@ mod support;
 
 use async_trait::async_trait;
 use furica_executor::{
+    conversation::MessageContent,
     playback::PlaybackPosition,
-    sessions::MessageContent,
     tasks::{TaskResult, TaskState},
     text_model::{FinishReason, ModelEvent, ModelMessage, ModelRequest, ModelStream, TextModel},
     tts::{SynthesizedAudio, Tts, TtsStream},
 };
 use furica_orchestrator::{
     Components, Orchestrator,
-    infrastructure::sqlite::{ConfigStore, SessionStore},
+    infrastructure::sqlite::{ConfigStore, JournalStore},
 };
 use serde_json::{Value, json};
 use std::{
@@ -36,6 +36,7 @@ impl Turn {
     }
 }
 struct Controlled {
+    background: Mutex<Option<Value>>,
     calls: Mutex<Vec<ModelRequest>>,
     turns: mpsc::UnboundedSender<Turn>,
 }
@@ -70,7 +71,15 @@ impl TextModel for Controlled {
                 Some("steer A") => json!(["shared", "A", "shared"]),
                 _ => json!(["test"]),
             };
-            Some(json!({"tags":tags}))
+            Some(if instructions.contains("one action") {
+                self.background
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .unwrap_or_else(|| json!({"tags":tags,"action":"main"}))
+            } else {
+                json!({"tags":tags})
+            })
         } else {
             None
         };
@@ -131,6 +140,7 @@ async fn fixture(
     ConfigStore::open(&path, (!path.exists()).then_some(&config)).unwrap();
     let (turns, receiver) = mpsc::unbounded_channel();
     let model = Arc::new(Controlled {
+        background: Mutex::new(None),
         calls: Mutex::new(vec![]),
         turns,
     });
@@ -173,8 +183,8 @@ async fn primary(orchestrator: &Orchestrator) -> Uuid {
 async fn terminal(orchestrator: &Orchestrator, id: Uuid) {
     support::until(|| orchestrator.task(id).is_ok_and(|t| t.state.is_terminal())).await;
 }
-fn store(dir: &std::path::Path) -> SessionStore {
-    SessionStore::new(dir.join("configuration.sqlite3"), 64 * 1024 * 1024)
+fn store(dir: &std::path::Path) -> JournalStore {
+    JournalStore::new(dir.join("configuration.sqlite3"), 64 * 1024 * 1024)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -192,7 +202,12 @@ async fn concurrent_input_steers_one_primary_and_interruption_only_suppresses_ol
             text: "shown".into(),
         },
     ]);
-    while event(&mut events, "transcript").await["user"] == true {}
+    let first_stream = loop {
+        let delta = event(&mut events, "transcript").await;
+        if delta["user"] == false {
+            break delta["stream_id"].as_str().unwrap().to_owned();
+        }
+    };
     orchestrator.interrupt().await.unwrap();
     assert_eq!(orchestrator.task(id).unwrap().state, TaskState::Running);
     let (a, b) = tokio::join!(
@@ -247,6 +262,13 @@ async fn concurrent_input_steers_one_primary_and_interruption_only_suppresses_ol
         );
     }
     let data = orchestrator.query().await.unwrap();
+    let streamed: Vec<_> = data
+        .messages
+        .iter()
+        .filter_map(|m| m.source_message_id.as_ref())
+        .collect();
+    assert!(streamed.contains(&&first_stream));
+    assert!(streamed.iter().any(|key| **key != first_stream));
     for text in ["first", "second", "third"] {
         assert_eq!(
             data.messages
@@ -408,7 +430,14 @@ async fn cancelled_subtask_emits_structured_completion_without_cancelling_parent
     assert_eq!(completed["event"]["state"], "Cancelled");
     assert_eq!(completed["event"]["parent_task_id"], id.to_string());
     assert_eq!(orchestrator.task(id).unwrap().state, TaskState::Running);
+    let routed = event(&mut events, "event_routed").await;
+    assert_eq!(routed["primary_task_id"], id.to_string());
     parent.answer("parent survives");
+    let followup = next(&mut turns).await;
+    assert_eq!(followup.request.messages.iter().filter(|m|
+        matches!(m,ModelMessage::ExecutionContext(v) if v["subtask_completed"]["task_id"]==child_id.to_string())
+    ).count(),1);
+    followup.answer("acknowledged cancellation");
     terminal(&orchestrator, id).await;
     orchestrator.shutdown().await.unwrap();
 }
@@ -494,8 +523,7 @@ async fn interruption_clears_audio_and_reconciles_old_progress_without_completin
     terminal(&orchestrator, id).await;
     orchestrator.close_voice(channel, token).await.unwrap();
     orchestrator.shutdown().await.unwrap();
-    let sessions = store(dir.path()).session_ids().unwrap();
-    let data = store(dir.path()).context(sessions[0]).unwrap();
+    let data = store(dir.path()).context().unwrap();
     assert!(data.messages.iter().any(|m| matches!(&m.content,MessageContent::Model(ModelMessage::ExecutionContext(v)) if v["interrupted_speech"]["played_ms"]==200 && v["interrupted_speech"]["text"]=="whole spoken passage")));
 }
 
@@ -545,6 +573,12 @@ async fn cancelled_or_failed_primary_does_not_prevent_a_successor() {
                 "failed-call",
                 json!({"prompt":""}),
             ));
+            let rejected = next(&mut turns).await;
+            assert!(rejected.request.messages.iter().any(|message| matches!(message,
+                ModelMessage::ToolResult {call_id,result} if call_id=="failed-call" && result["code"]=="invalid_tool"
+            )));
+            // A rejected tool returns its reason. End the next stream before Finished to fail Main.
+            drop(rejected);
         } else {
             orchestrator.cancel_task(id).unwrap();
         }
@@ -684,3 +718,9 @@ async fn restart_resumes_waiting_input_without_replaying_consumed_main() {
     );
     host.shutdown().await.unwrap();
 }
+
+#[path = "primary/background.rs"]
+mod background;
+
+#[path = "primary/acp.rs"]
+mod acp;

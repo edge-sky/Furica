@@ -1,5 +1,8 @@
 mod support;
-use furica_executor::{sessions::RunState, text_model::ModelMessage};
+use furica_executor::{
+    conversation::{MessageContent, MessageRoute, RunState},
+    text_model::ModelMessage,
+};
 use serde_json::json;
 use std::sync::{Arc, atomic::Ordering};
 use support::*;
@@ -31,7 +34,56 @@ async fn text_runs_model_tools_after_message_delivery_is_durable() {
                 .runs
                 .first()
                 .is_some_and(|run| run.state == RunState::Completed)
+                && let Some(event) = data.messages.iter().find(|m| {
+                    matches!(&m.content,
+                    MessageContent::Model(ModelMessage::ExecutionContext(v))
+                        if v.get("acp_completed").is_some())
+                        && m.route.is_some()
+                })
             {
+                assert_eq!(event.route, Some(MessageRoute::Ignore));
+                let MessageContent::Model(ModelMessage::ExecutionContext(v)) = &event.content
+                else {
+                    unreachable!()
+                };
+                assert_eq!(v["acp_completed"]["run_id"], data.runs[0].id.to_string());
+                assert_eq!(v["acp_completed"]["result"]["text"], "task completed");
+                let page = orchestrator
+                    .page(None, "messages".into(), 0, 50)
+                    .await
+                    .unwrap();
+                assert!(
+                    !page["items"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|m| m["id"] == event.id.to_string())
+                );
+                assert!(data.runs[0].tags.contains("fixture"));
+                let run = &data.runs[0];
+                let remote = format!("remote-{}", run.id);
+                assert_eq!(run.session_id.as_deref(), Some(remote.as_str()));
+                let page = orchestrator
+                    .page(Some("fixture".into()), "runs".into(), 0, 1)
+                    .await
+                    .unwrap();
+                assert_eq!(page["total"], 1);
+                assert_eq!(page["items"][0]["sessionId"], remote);
+                assert_eq!(
+                    orchestrator
+                        .page(Some("other".into()), "runs".into(), 0, 1)
+                        .await
+                        .unwrap()["total"],
+                    0
+                );
+                let replay = orchestrator.agent_history(run.id).await.unwrap();
+                assert_eq!(replay[0]["sessionId"], remote);
+                assert_eq!(replay[0]["text"], "only from history");
+                let journal = serde_json::to_string(&orchestrator.query().await.unwrap()).unwrap();
+                assert!(!journal.contains("only from history"));
+                assert!(!journal.contains("implement task"));
+                // Only the public terminal summary can be routed, never the prompt or raw history.
+                assert!(!journal.contains("agent_history"));
                 break;
             }
             tokio::task::yield_now().await;

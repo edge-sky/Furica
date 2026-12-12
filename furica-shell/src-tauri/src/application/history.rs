@@ -1,4 +1,4 @@
-use super::{id, orchestrator_error, pagination};
+use super::{orchestrator_error, pagination};
 use furica_orchestrator::{Orchestrator, facade::application::projection::message_view};
 use serde_json::Value;
 
@@ -7,14 +7,17 @@ pub(super) async fn page(
     resource: &str,
     args: &Value,
 ) -> Result<Value, String> {
-    let owner = args
-        .get("session_id")
+    if args.get("session_id").is_some() {
+        return Err("历史记录支持按 tag 查询".into());
+    }
+    let tag = args
+        .get("tag")
         .filter(|v| !v.is_null())
-        .map(|_| id(args, "session_id"))
+        .map(|v| v.as_str().map(str::to_owned).ok_or("无效的话题标签"))
         .transpose()?;
     let (offset, limit) = pagination(args)?;
     let mut page = orchestrator
-        .page(owner, resource.into(), offset, limit)
+        .page(tag, resource.into(), offset, limit)
         .await
         .map_err(orchestrator_error)?;
     if resource == "messages" {

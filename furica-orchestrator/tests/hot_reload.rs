@@ -310,6 +310,17 @@ async fn update_interrupts_acp_questions_and_voice_and_keeps_history() {
     .await;
     orchestrator.input("run".into()).await.unwrap();
     until(|| executor.prompts.load(Ordering::Acquire) == 1).await;
+    let pending = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let pending = orchestrator.pending_questions().await.unwrap();
+            if !pending.as_array().unwrap().is_empty() {
+                break pending;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     let lease = orchestrator.open_voice_input("shell".into()).await.unwrap();
     let mut removed = orchestrator.config();
     removed.models = Default::default();
@@ -322,14 +333,19 @@ async fn update_interrupts_acp_questions_and_voice_and_keeps_history() {
     .unwrap()
     .unwrap();
     let data = orchestrator.query().await.unwrap();
-    assert_eq!(data.sessions.len(), 1);
     assert!(!data.messages.is_empty());
-    assert!(data.runs[0].state.is_terminal());
+    assert_eq!(orchestrator.pending_questions().await.unwrap(), json!([]));
     assert!(
-        data.questions
-            .iter()
-            .all(|question| question.state != furica_executor::sessions::QuestionState::Pending)
+        orchestrator
+            .answer_question(
+                data.runs[0].id,
+                serde_json::from_value(pending[0]["id"].clone()).unwrap(),
+                furica_executor::conversation::Answer::Cancel,
+            )
+            .await
+            .is_err()
     );
+    assert!(data.runs[0].state.is_terminal());
     assert_eq!(orchestrator.health().await["acp_available"], false);
     assert!(
         orchestrator
@@ -521,16 +537,16 @@ struct GatedExecutor {
 }
 
 #[async_trait::async_trait]
-impl furica_executor::sessions::Executor for GatedExecutor {
+impl furica_executor::conversation::Executor for GatedExecutor {
     fn agent_id(&self) -> &str {
         "test-agent"
     }
 
-    async fn run_session(
+    async fn execute_run(
         &self,
-        _: furica_executor::sessions::AcpSession,
-        _: mpsc::UnboundedReceiver<furica_executor::sessions::ExecutionInput>,
-        _: mpsc::Sender<furica_executor::sessions::ExecutionEvent>,
+        _: furica_executor::conversation::AgentInvocation,
+        _: mpsc::UnboundedReceiver<furica_executor::conversation::ExecutionInput>,
+        _: mpsc::Sender<furica_executor::conversation::ExecutionEvent>,
         cancelled: CancellationToken,
     ) -> furica_executor::Result<()> {
         cancelled.cancelled().await;
@@ -570,11 +586,11 @@ async fn gated_orchestrator(
         None,
         None,
         None,
-        vec![furica_executor::sessions::AgentBinding {
+        vec![furica_executor::conversation::AgentBinding {
             id: "test-agent".into(),
             description: "gated executor".into(),
             executor: executor.clone(),
-            workspaces: vec![furica_executor::sessions::WorkspaceOption {
+            workspaces: vec![furica_executor::conversation::WorkspaceOption {
                 id: "default".into(),
                 description: "workspace".into(),
                 path: directory.into(),
@@ -675,7 +691,7 @@ async fn unconfirmed_cleanup_prevents_publication_and_allows_explicit_retry() {
 
 #[tokio::test]
 async fn model_selection_keeps_old_task_and_its_source_while_new_tasks_use_new_model() {
-    use furica_executor::sessions::MessageSource;
+    use furica_executor::conversation::MessageSource;
     let directory = tempfile::tempdir().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base_url = format!("http://{}", listener.local_addr().unwrap());
@@ -762,14 +778,14 @@ async fn model_selection_keeps_old_task_and_its_source_while_new_tasks_use_new_m
         .unwrap();
     assert_eq!(new["model"], "fast");
     finish_new.send(()).unwrap();
-    let store = furica_orchestrator::infrastructure::sqlite::SessionStore::new(
+    let store = furica_orchestrator::infrastructure::sqlite::JournalStore::new(
         directory.path().join("configuration.sqlite3"),
         64 * 1024 * 1024,
     );
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             let sources: Vec<_> = store
-                .context(store.session_ids().unwrap()[0])
+                .context()
                 .unwrap()
                 .messages
                 .into_iter()

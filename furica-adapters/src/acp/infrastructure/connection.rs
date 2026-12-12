@@ -78,7 +78,7 @@ impl Drop for Lease {
     }
 }
 struct SessionJob {
-    session: AcpSession,
+    session: AgentInvocation,
     inputs: SessionInputs,
     events: mpsc::Sender<ExecutionEvent>,
     cancel: CancellationToken,
@@ -109,9 +109,9 @@ impl Executor for AcpExecutor {
         }
         result
     }
-    async fn run_session(
+    async fn execute_run(
         &self,
-        session: AcpSession,
+        session: AgentInvocation,
         inputs: mpsc::UnboundedReceiver<ExecutionInput>,
         events: mpsc::Sender<ExecutionEvent>,
         cancel: CancellationToken,
@@ -184,7 +184,7 @@ impl AcpExecutor {
     }
     async fn attempt(
         &self,
-        session: AcpSession,
+        session: AgentInvocation,
         inputs: SessionInputs,
         events: mpsc::Sender<ExecutionEvent>,
         cancel: CancellationToken,
@@ -380,7 +380,6 @@ async fn serve(
                         }
                         active.as_ref().map(|run|run.id)
                     };
-                    if let Some(event)=normalize_update(run_id,&value){notification_events.send(event).await.map_err(|_|protocol_error("event receiver closed"))?;}
                     if let Some(run_id)=run_id {
                         notification_events.send(ExecutionEvent::Update{run_id,update:value}).await.map_err(|_|protocol_error("progress receiver closed"))?;
                     }
@@ -413,8 +412,6 @@ async fn serve(
                             RequestPermissionOutcome::Cancelled,
                         ));
                     };
-                    let tool=serde_json::to_value(&request.tool_call).map_err(|e|protocol_error(e.to_string()))?;
-                    if let Some(event)=normalize_tool(Some(run_id),&tool){permission_events.send(event).await.map_err(|_|protocol_error("event receiver closed"))?;}
                     let question_id = draft.id;
                     let (sender, receiver) = oneshot::channel();
                     if permission_waiters

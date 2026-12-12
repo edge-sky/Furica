@@ -124,7 +124,7 @@ async fn upload_deduplicates_and_rejects_gaps_and_conflicts() {
     })
     .await
     .unwrap();
-    assert!(orchestrator.query().await.unwrap().sessions.is_empty());
+    assert!(orchestrator.query().await.unwrap().messages.is_empty());
     orchestrator.shutdown().await.unwrap();
 }
 #[tokio::test]

@@ -1,8 +1,8 @@
 #![cfg(feature = "acp")]
 //! Process-level acceptance tests for executor-owned reusable ACP connections.
 use furica_adapters::acp::{AcpConfig, AcpExecutor};
-use furica_executor::sessions::{
-    AcpSession, AcpSessionState, Answer, ExecutionEvent, ExecutionInput, Executor, RunState,
+use furica_executor::conversation::{
+    AgentInvocation, Answer, ExecutionEvent, ExecutionInput, Executor, RunState,
 };
 use serde_json::{Value, json};
 use std::{
@@ -18,7 +18,7 @@ struct Running {
     inputs: mpsc::UnboundedSender<ExecutionInput>,
     events: mpsc::Receiver<ExecutionEvent>,
     task: JoinHandle<furica_executor::Result<()>>,
-    remote: String,
+
     agent: String,
 }
 fn executor(dir: &Path, mode: &str) -> Arc<AcpExecutor> {
@@ -60,18 +60,11 @@ async fn event(run: &mut Running) -> ExecutionEvent {
         .unwrap()
         .expect("execution event")
 }
-fn session(path: PathBuf) -> AcpSession {
-    AcpSession {
+fn session(path: PathBuf) -> AgentInvocation {
+    AgentInvocation {
         id: Uuid::new_v4(),
-        session_id: Uuid::new_v4(),
-        remote_session_id: None,
-        state: AcpSessionState::Opening,
         workspace: path,
         agent_id: "test".into(),
-        updated_at_ms: 0,
-        created_at_ms: 0,
-        last_activity_ms: 0,
-        error: None,
     }
 }
 async fn open(executor: Arc<AcpExecutor>, path: PathBuf) -> Running {
@@ -80,14 +73,14 @@ async fn open(executor: Arc<AcpExecutor>, path: PathBuf) -> Running {
     let (events, output) = mpsc::channel(64);
     let task = tokio::spawn(async move {
         executor
-            .run_session(session, receiver, events, CancellationToken::new())
+            .execute_run(session, receiver, events, CancellationToken::new())
             .await
     });
     let mut run = Running {
         inputs,
         events: output,
         task,
-        remote: String::new(),
+
         agent: String::new(),
     };
     let first = tokio::time::timeout(Duration::from_secs(5), run.events.recv())
@@ -97,11 +90,7 @@ async fn open(executor: Arc<AcpExecutor>, path: PathBuf) -> Running {
         panic!("exited before opening: {:?}", run.task.await);
     };
     match first {
-        ExecutionEvent::Opened {
-            remote_session_id,
-            agent_id,
-        } => {
-            run.remote = remote_session_id;
+        ExecutionEvent::Opened { agent_id, .. } => {
             run.agent = agent_id;
         }
         e => panic!("{e:?}"),
@@ -134,7 +123,7 @@ async fn joined(run: Running) -> furica_executor::Result<()> {
         .unwrap()
 }
 async fn close(run: Running) {
-    run.inputs.send(ExecutionInput::Close).unwrap();
+    let _ = run.inputs.send(ExecutionInput::Close);
     joined(run).await.unwrap();
 }
 #[tokio::test(flavor = "multi_thread")]
@@ -145,7 +134,7 @@ async fn simultaneous_sessions_share_initialization_and_route_workspaces_and_rou
         open(executor.clone(), dir.path().join("a")),
         open(executor.clone(), dir.path().join("b"))
     );
-    assert_ne!(a.remote, b.remote);
+    assert_eq!(count(dir.path(), "session/new"), 2);
     assert_eq!(count(dir.path(), "process/start"), 1);
     assert_eq!(count(dir.path(), "initialize"), 1);
     let a_id = prompt(&a, "one");
@@ -158,15 +147,8 @@ async fn simultaneous_sessions_share_initialization_and_route_workspaces_and_rou
         finish(&mut b, b_id).await,
         format!("{}:two", dir.path().join("b").display())
     );
-    // Open sessions survive far longer than the connection idle deadline.
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(!a.task.is_finished());
-    assert!(!b.task.is_finished());
-    close(a).await;
-    let id = prompt(&b, "three");
-    finish(&mut b, id).await;
-    assert_eq!(count(dir.path(), "process/start"), 1);
-    close(b).await;
+    joined(a).await.unwrap();
+    joined(b).await.unwrap();
     executor.shutdown().await.unwrap();
     assert_eq!(count(dir.path(), "session/close"), 2);
 }
@@ -254,7 +236,7 @@ async fn disconnect_reaches_idle_and_active_sessions_without_replaying_prompt() 
     assert!(joined(a).await.is_err());
     let mut output = false;
     while let Some(event) = b.events.recv().await {
-        if matches!(event, ExecutionEvent::Message { .. }) {
+        if matches!(event, ExecutionEvent::Update { .. }) {
             output = true;
         }
     }
@@ -339,6 +321,8 @@ async fn waiting_prompt_can_be_cancelled_without_sending_it_or_cancelling_a_peer
     assert_eq!(count(dir.path(), "session/prompt"), 1);
     assert_eq!(count(dir.path(), "session/cancel"), 0);
     close(a).await;
+    close(b).await;
+    let mut b = open(executor.clone(), dir.path().join("b")).await;
     let id = prompt(&b, "now sent");
     finish(&mut b, id).await;
     close(b).await;
@@ -351,44 +335,31 @@ mod execution_fixture;
 #[tokio::test(flavor = "multi_thread")]
 async fn manager_shutdown_releases_only_owned_sessions_then_executor_shutdown_reaps_process() {
     use execution_fixture::{ExecutionDriver, wait_run};
-    use furica_executor::sessions::{SessionData, SessionLimits, SessionManager};
+    use furica_executor::conversation::{AgentLimits, Conversation, JournalData};
     let dir = tempfile::tempdir().unwrap();
     let executor = executor(dir.path(), "shared");
-    let a = SessionManager::new(
-        SessionData::default(),
+    let a = Conversation::new(
+        JournalData::default(),
         executor.clone(),
         dir.path().join("a"),
-        SessionLimits::default(),
+        AgentLimits::default(),
     )
     .unwrap();
-    let b = SessionManager::new(
-        SessionData::default(),
+    let b = Conversation::new(
+        JournalData::default(),
         executor.clone(),
         dir.path().join("b"),
-        SessionLimits::default(),
+        AgentLimits::default(),
     )
     .unwrap();
-    let owner_a = a.create_session().unwrap().id;
-    let owner_b = b.create_session().unwrap().id;
-    let mut model_a = ExecutionDriver::connect(a.clone(), owner_a).await.unwrap();
-    let mut model_b = ExecutionDriver::connect(b.clone(), owner_b).await.unwrap();
-    let first = model_a.start(owner_a, "first", "a".into()).await.unwrap();
+    let mut model_a = ExecutionDriver::new(a.clone());
+    let mut model_b = ExecutionDriver::new(b.clone());
+    let first = model_a.start("first", "a".into()).await.unwrap();
     wait_run(&a, first.id).await;
-    let second = model_b.start(owner_b, "second", "b".into()).await.unwrap();
+    let second = model_b.start("second", "b".into()).await.unwrap();
     wait_run(&b, second.id).await;
     a.shutdown(Duration::from_secs(3)).await.unwrap();
-    assert_eq!(
-        a.acp_session(first.acp_session_id).unwrap().state,
-        AcpSessionState::Closed
-    );
-    assert_eq!(
-        b.acp_session(second.acp_session_id).unwrap().state,
-        AcpSessionState::Ready
-    );
-    let third = model_b
-        .continue_task(owner_b, "third", second.acp_session_id, "still live".into())
-        .await
-        .unwrap();
+    let third = model_b.start("third", "still live".into()).await.unwrap();
     assert_eq!(wait_run(&b, third.id).await.state, RunState::Completed);
     assert_eq!(count(dir.path(), "process/start"), 1);
     b.shutdown(Duration::from_secs(3)).await.unwrap();
@@ -442,7 +413,7 @@ async fn unavailable_default_uses_configured_backup_and_both_working_directories
     let (events, _) = mpsc::channel(1);
     assert!(
         executor
-            .run_session(
+            .execute_run(
                 session(dir.path().into()),
                 rx,
                 events,
@@ -467,7 +438,7 @@ async fn reachable_agent_errors_do_not_try_the_backup() {
         let (_input, rx) = mpsc::unbounded_channel();
         let (events, _rx) = mpsc::channel(8);
         let error = executor
-            .run_session(
+            .execute_run(
                 session(dir.path().into()),
                 rx,
                 events,

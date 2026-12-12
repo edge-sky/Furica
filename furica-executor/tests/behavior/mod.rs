@@ -2,9 +2,8 @@
 
 use std::{sync::Arc, time::Duration};
 
-use furica_executor::sessions::{
-    AcpSessionState, Answer, QuestionState, RunState, SessionData, SessionEvent, SessionLimits,
-    SessionManager,
+use furica_executor::conversation::{
+    AgentLimits, Answer, Conversation, JournalData, JournalEvent, QuestionState, RunState,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -16,11 +15,11 @@ use orchestrator_fixture::*;
 pub(crate) mod task_fixture;
 use task_fixture::{FakeExecutor, FakeState};
 
-fn setup(limits: SessionLimits) -> (SessionManager, Arc<FakeState>, tempfile::TempDir) {
+fn setup(limits: AgentLimits) -> (Conversation, Arc<FakeState>, tempfile::TempDir) {
     let (executor, state) = FakeExecutor::new();
     let directory = tempfile::tempdir().unwrap();
-    let manager = SessionManager::new(
-        SessionData::default(),
+    let manager = Conversation::new(
+        JournalData::default(),
         Arc::new(executor),
         directory.path().to_path_buf(),
         limits,
@@ -30,49 +29,31 @@ fn setup(limits: SessionLimits) -> (SessionManager, Arc<FakeState>, tempfile::Te
 }
 
 #[tokio::test]
-async fn rounds_reuse_one_acp_session() {
+async fn each_run_opens_and_closes_its_own_agent_invocation() {
     let (manager, fake, _directory) = setup(limits());
-    let conversation = Uuid::new_v4();
-    let started = manager
-        .start(conversation, "call-1", "first".into())
-        .unwrap();
-    let session_id = started.acp_session_id;
-    let first_run = started.id;
-    assert_eq!(
-        wait_run(&manager, first_run).await.state,
-        RunState::Completed
-    );
-
-    let second = manager
-        .continue_task(conversation, "call-2", session_id, "second".into())
-        .unwrap();
-    assert_eq!(
-        wait_run(&manager, second.id).await.state,
-        RunState::Completed
-    );
-
-    let status = manager.status(conversation, session_id).unwrap();
-    assert_eq!(status.runs.len(), 2);
+    let first = manager.start("first", "one".into()).unwrap();
+    wait_run(&manager, first.id).await;
+    let second = manager.start("second", "two".into()).unwrap();
+    wait_run(&manager, second.id).await;
+    assert_ne!(first.id, second.id);
+    wait_until(|| *fake.closes.lock().unwrap() == 2).await;
     let prompts = fake.prompts.lock().unwrap();
     assert_eq!(prompts.len(), 2);
-    assert!(prompts.iter().all(|(seen, _, _)| *seen == session_id));
+    assert_ne!(prompts[0].0, prompts[1].0);
 }
 
 #[tokio::test]
 async fn agent_question_is_answered_through_its_original_request() {
     let (manager, fake, _directory) = setup(limits());
     *fake.ask_on_prompt.lock().unwrap() = true;
-    let conversation = Uuid::new_v4();
     let mut events = manager.subscribe();
-    let started = manager
-        .start(conversation, "question-1", "ask".into())
-        .unwrap();
+    let started = manager.start("question-1", "ask".into()).unwrap();
     let event = next_matching(&mut events, |event| {
-        matches!(event, SessionEvent::QuestionAsked { .. })
+        matches!(event, JournalEvent::QuestionAsked { .. })
     })
     .await;
     let question = match event {
-        SessionEvent::QuestionAsked { question, .. } => question,
+        JournalEvent::QuestionAsked { question, .. } => question,
         _ => unreachable!(),
     };
     assert_eq!(question.state, QuestionState::Pending);
@@ -80,7 +61,6 @@ async fn agent_question_is_answered_through_its_original_request() {
         manager
             .answer(
                 Uuid::new_v4(),
-                question.id,
                 Answer::Submit {
                     content: json!({"option_id": "allow"})
                 }
@@ -90,7 +70,6 @@ async fn agent_question_is_answered_through_its_original_request() {
 
     let answered = manager
         .answer(
-            conversation,
             question.id,
             Answer::Submit {
                 content: json!({"option_id": "allow"}),
@@ -102,195 +81,69 @@ async fn agent_question_is_answered_through_its_original_request() {
     assert_eq!(run.state, RunState::Completed);
     assert_eq!(fake.answers.lock().unwrap().len(), 1);
     assert_eq!(fake.answers.lock().unwrap()[0].0, question.id);
-    assert!(
-        manager
-            .answer(conversation, question.id, Answer::Cancel)
-            .is_err()
-    );
+    assert!(manager.answer(question.id, Answer::Cancel).is_err());
 }
 
 #[tokio::test]
 async fn questions_expire_independently_of_the_run_timeout() {
-    let (manager, fake, _directory) = setup(SessionLimits {
+    let (manager, fake, _directory) = setup(AgentLimits {
         question_timeout: Duration::from_millis(50),
         ..limits()
     });
     *fake.ask_on_prompt.lock().unwrap() = true;
-    let conversation = Uuid::new_v4();
     let mut events = manager.subscribe();
-    let started = manager
-        .start(conversation, "question-2", "ask".into())
-        .unwrap();
+    let started = manager.start("question-2", "ask".into()).unwrap();
     let event = next_matching(&mut events, |event| {
-        matches!(event, SessionEvent::QuestionAsked { .. })
+        matches!(event, JournalEvent::QuestionAsked { .. })
     })
     .await;
     let question_id = match event {
-        SessionEvent::QuestionAsked { question, .. } => question.id,
+        JournalEvent::QuestionAsked { question, .. } => question.id,
         _ => unreachable!(),
     };
     next_matching(&mut events, |event| {
         matches!(
             event,
-            SessionEvent::QuestionResolved {
+            JournalEvent::QuestionResolved {
                 state: QuestionState::Expired,
                 ..
             }
         )
     })
     .await;
-    assert_eq!(
-        manager.question(question_id).unwrap().state,
-        QuestionState::Expired
-    );
+    assert!(manager.question(question_id).is_err());
     wait_run(&manager, started.id).await;
 }
 
 #[tokio::test]
-async fn cancelling_a_round_keeps_the_acp_session_usable() {
+async fn cancelling_one_run_allows_a_fresh_run() {
     let (manager, fake, _directory) = setup(limits());
     *fake.hold_runs.lock().unwrap() = true;
-    let conversation = Uuid::new_v4();
-    let started = manager
-        .start(conversation, "cancel-1", "hold".into())
-        .unwrap();
-    let session_id = started.acp_session_id;
+    let started = manager.start("cancel-1", "hold".into()).unwrap();
     let run_id = started.id;
     wait_until(|| fake.prompts.lock().unwrap().len() == 1).await;
 
-    let requested = manager.cancel_run(conversation, session_id).unwrap();
+    let requested = manager.cancel_run(run_id).unwrap();
     assert_eq!(requested.state, RunState::Running);
     assert_eq!(wait_run(&manager, run_id).await.state, RunState::Cancelled);
-    assert_eq!(
-        manager.acp_session(session_id).unwrap().state,
-        AcpSessionState::Ready
-    );
-
     *fake.hold_runs.lock().unwrap() = false;
-    let next = manager
-        .continue_task(conversation, "cancel-2", session_id, "next".into())
-        .unwrap();
+    let next = manager.start("cancel-2", "next".into()).unwrap();
     assert_eq!(wait_run(&manager, next.id).await.state, RunState::Completed);
-    assert_eq!(
-        manager.status(conversation, session_id).unwrap().runs.len(),
-        2
-    );
+    assert_ne!(started.id, next.id);
 }
 
 #[tokio::test]
-async fn detaching_cancels_questions_and_releases_the_session() {
-    let (manager, fake, _directory) = setup(limits());
-    *fake.ask_on_prompt.lock().unwrap() = true;
-    let conversation = Uuid::new_v4();
-    let mut events = manager.subscribe();
-    let started = manager
-        .start(conversation, "detach-1", "ask".into())
-        .unwrap();
-    let event = next_matching(&mut events, |event| {
-        matches!(event, SessionEvent::QuestionAsked { .. })
-    })
-    .await;
-    let question_id = match event {
-        SessionEvent::QuestionAsked { question, .. } => question.id,
-        _ => unreachable!(),
-    };
-
-    manager.archive_session(conversation).unwrap();
-    assert!(
-        manager
-            .start(conversation, "detach-2", "again".into())
-            .is_err()
-    );
-    assert_eq!(
-        manager.question(question_id).unwrap().state,
-        QuestionState::Cancelled
-    );
-    wait_session(&manager, started.acp_session_id, AcpSessionState::Closed).await;
-    assert_eq!(*fake.closes.lock().unwrap(), 1);
-}
-
-#[tokio::test]
-async fn detaching_allows_already_accepted_rounds_to_finish() {
-    let (manager, fake, _directory) = setup(limits());
-    *fake.ask_on_prompt.lock().unwrap() = true;
-    let conversation = Uuid::new_v4();
-    let mut events = manager.subscribe();
-    let started = manager
-        .start(conversation, "detach-queue-1", "first".into())
-        .unwrap();
-    next_matching(&mut events, |event| {
-        matches!(event, SessionEvent::QuestionAsked { .. })
-    })
-    .await;
-    let second = manager
-        .continue_task(
-            conversation,
-            "detach-queue-2",
-            started.acp_session_id,
-            "second".into(),
-        )
-        .unwrap();
-    *fake.ask_on_prompt.lock().unwrap() = false;
-
-    manager.archive_session(conversation).unwrap();
-    assert_eq!(
-        wait_run(&manager, started.id).await.state,
-        RunState::Completed
-    );
-    assert_eq!(
-        wait_run(&manager, second.id).await.state,
-        RunState::Completed
-    );
-    wait_session(&manager, started.acp_session_id, AcpSessionState::Closed).await;
-    assert!(
-        manager
-            .continue_task(
-                conversation,
-                "detach-queue-3",
-                started.acp_session_id,
-                "third".into()
-            )
-            .is_err()
-    );
-}
-
-#[tokio::test]
-async fn tool_identity_and_conversation_ownership_are_enforced() {
-    let (manager, fake, _directory) = setup(limits());
-    let first_conversation = Uuid::new_v4();
-    let other_conversation = Uuid::new_v4();
-    let first = manager
-        .start(first_conversation, "same", "one".into())
-        .unwrap();
-    let again = manager
-        .start(first_conversation, "same", "one".into())
-        .unwrap();
-    assert_eq!(first.acp_session_id, again.acp_session_id);
+async fn tool_identity_is_idempotent_across_runs() {
+    let (manager, fake, _dir) = setup(limits());
+    let first = manager.start("same", "one".into()).unwrap();
+    let again = manager.start("same", "one".into()).unwrap();
+    assert_eq!(first.id, again.id);
     assert_eq!(first.id, again.id);
     wait_run(&manager, first.id).await;
     assert_eq!(fake.prompts.lock().unwrap().len(), 1);
 
-    assert!(
-        manager
-            .continue_task(
-                other_conversation,
-                "other",
-                first.acp_session_id,
-                "two".into()
-            )
-            .is_err()
-    );
-    assert!(
-        manager
-            .status(other_conversation, first.acp_session_id)
-            .is_err()
-    );
-    assert!(
-        manager
-            .start(first_conversation, "same", "different".into())
-            .is_err()
-    );
-    assert!(manager.start(Uuid::nil(), "nil", "one".into()).is_err());
+    assert!(manager.start("same", "different".into()).is_err());
+    assert!(manager.start("", "one".into()).is_err());
 }
 
 mod session_data;

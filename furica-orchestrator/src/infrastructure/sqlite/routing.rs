@@ -1,25 +1,25 @@
 //! Orchestrator routing metadata and durable task receipts; independent from Executor storage.
 use super::*;
 
-impl SessionStore {
+impl JournalStore {
     pub fn initialize_routing(&self) -> Result<()> {
         let db = super::super::connection(&self.path, false)?;
-        db.execute_batch("CREATE TABLE IF NOT EXISTS main_inputs(message_id TEXT PRIMARY KEY, state TEXT NOT NULL);
-            CREATE INDEX IF NOT EXISTS main_inputs_state ON main_inputs(state);
-            CREATE TABLE IF NOT EXISTS task_runs(task_id TEXT PRIMARY KEY, session_id TEXT, purpose TEXT NOT NULL, state TEXT NOT NULL, result TEXT, error TEXT);
+        db.execute_batch("CREATE INDEX IF NOT EXISTS main_inputs_state ON main_inputs(state);
+            CREATE TABLE IF NOT EXISTS task_runs(task_id TEXT PRIMARY KEY, purpose TEXT NOT NULL, state TEXT NOT NULL, result TEXT, error TEXT);
+            UPDATE main_inputs SET state='failed' WHERE state IN ('assigned','waiting') AND message_id IN
+                (SELECT id FROM messages WHERE json_type(document,'$.content.Model.ExecutionContext.acp_question') IS NOT NULL);
             UPDATE task_runs SET state='Cancelled', error='orchestrator restarted' WHERE state='Running';
             CREATE TABLE IF NOT EXISTS task_records(task_id TEXT NOT NULL, sequence INTEGER NOT NULL, document TEXT NOT NULL, PRIMARY KEY(task_id,sequence));").map_err(|_| Error::storage())
     }
     pub fn task_event(
         &self,
         id: Uuid,
-        owner: Option<Uuid>,
         purpose: &str,
         event: &furica_executor::tasks::TaskEvent,
     ) -> Result<()> {
         use furica_executor::tasks::TaskEvent;
         let db = super::super::connection(&self.path, false)?;
-        db.execute("INSERT INTO task_runs(task_id,session_id,purpose,state) VALUES(?1,?2,?3,'Running') ON CONFLICT(task_id) DO NOTHING", params![id.to_string(), owner.map(|id| id.to_string()), purpose]).map_err(|_| Error::storage())?;
+        db.execute("INSERT INTO task_runs(task_id,purpose,state) VALUES(?1,?2,'Running') ON CONFLICT(task_id) DO NOTHING", params![id.to_string(), purpose]).map_err(|_| Error::storage())?;
         match event {
             TaskEvent::State(state) => {
                 db.execute(
@@ -72,18 +72,22 @@ impl SessionStore {
     }
     pub fn task_page(&self, offset: usize, limit: usize) -> Result<Value> {
         let db = super::super::connection(&self.path, false)?;
-        let mut query = db.prepare("SELECT task_id,session_id,purpose,state FROM task_runs ORDER BY rowid DESC LIMIT ?1 OFFSET ?2").map_err(|_|Error::storage())?;
+        let mut query = db.prepare("SELECT task_id,purpose,state FROM task_runs ORDER BY rowid DESC LIMIT ?1 OFFSET ?2").map_err(|_|Error::storage())?;
         let rows = query
             .query_map(params![limit, offset], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
-                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
                 ))
             })
             .map_err(|_| Error::storage())?;
-        let data:Vec<_> = rows.map(|r|r.map(|(id,owner,purpose,state)|json!({"task_id":id,"session_id":owner,"purpose":purpose,"state":state}))).collect::<std::result::Result<_,_>>().map_err(|_| Error::storage())?;
+        let data: Vec<_> = rows
+            .map(|r| {
+                r.map(|(id, purpose, state)| json!({"task_id":id,"purpose":purpose,"state":state}))
+            })
+            .collect::<std::result::Result<_, _>>()
+            .map_err(|_| Error::storage())?;
         Ok(json!(data))
     }
     pub fn receive_task(

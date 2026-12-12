@@ -8,45 +8,48 @@ Executor contains no database or device implementation and depends on no adapter
 ## Complete requests
 
 `tasks::TaskScheduler::submit` accepts a `TaskRequest` and `Arc<dyn TaskCallback>`
-and returns its task ID. Requests select one of three capabilities:
+and returns its task ID.
 
-- `Generate`: an Orchestrator-assembled `ModelRequest`, `TextModel`, optional `TaskTools` and execution limits.
-- `Transcribe`: a bounded `Utterance`, `Stt` and recognition limits.
-- `Synthesize`: text, `Tts`, output sample rate and synthesis limits.
+- `Generate` accepts a `ModelRequest`, a `TextModel` and execution limits.
+- `Transcribe` accepts a bounded `Utterance`, an `Stt` and recognition limits.
+- `Synthesize` takes text, a `Tts`, an output sample rate and synthesis limits.
+- `Acp` runs an Agent or queries its status or history.
 
-Generate owns the entire model/tool loop. Every complete assistant or tool record
-is delivered as `TaskEvent::Record`; the caller saves the record and acknowledges
+Generate forwards each tool request to `TaskCallback::tool_request` with the task ID and
+call ID. The next model turn receives an acceptance receipt or a rejection. Each complete
+assistant or tool record is delivered as `TaskEvent::Record`. The Router saves it and acknowledges
 its sequence before execution continues. Provisional model events and native TTS
 audio chunks are delivered through the same callback. Synthesis waits for actual
-playback progress after producing its last chunk.
+playback progress after producing its last chunk. The scheduler calls `settled` once
+with the final snapshot after terminal delivery.
 
 Tasks execute concurrently and support `query`, `subscribe`, `cancel`, `steer`,
 `acknowledge` and `playback`. Steering enters the same task after its current model
 call and complete tool exchange. Terminal tasks reject Steering. Scheduler capacity
-bounds active tasks and retained snapshots; admission may evict the oldest terminal
+bounds active tasks and retained snapshots. Admission may evict the oldest terminal
 snapshot. Orchestrator persists historical task results independently.
 
 ## Orchestrator-held records and ACP capability
 
-`sessions` supplies the existing Session, Message, AcpSession, Run, ToolCall and
-Question records, their validation and the ACP execution capability. Orchestrator holds a
-`SessionManager` for each business context; the task scheduler never receives it.
-Orchestrator tools bind ACP preparation, cancellation and question answers to the correct
-owner. Prepared ACP runs start only after Orchestrator saves and acknowledges their records.
+The `conversation` journal stores main messages, main tool calls and agent invocation metadata.
+Each invocation records the actual agent, its `sessionId` and the calling task’s tags.
+History is read on demand from that agent via ACP `session/load`.
+Messages have a global sequence and a set of topic tags. Each ACP run accepts one prompt,
+opens a fresh protocol context and closes it on completion. Status and cancellation use
+the run ID, which is also the task ID. Answers target both the run and question IDs.
 
-`pending_messages()` returns the oldest `(sequence, events)` group. Orchestrator commits
-complete records with the stream receipt in one transaction, then calls
-`acknowledge_messages(sequence)`. Imported incomplete work becomes Interrupted;
-import does not replay external effects. ACP sessions retain independent context,
-serial prompt rounds, cancellation confirmation and question deadlines.
+`pending_messages()` returns the oldest outstanding group. Orchestrator commits the
+records and receipt in one transaction before calling `acknowledge_messages(sequence)`.
+The scheduled ACP task waits for this acknowledgement before opening the Agent. On restart, unfinished runs become
+interrupted. Pending questions exist only in memory while the original request is active.
 
 ## Organization
 
 - `tasks/domain.rs`: task state and snapshots.
-- `tasks/ports.rs`: requests, results, callbacks and supplied tool execution.
+- `tasks/ports.rs`: requests, results and callbacks.
 - `tasks/application/`: concurrent execution and controls.
 - `text_model/`, `stt/`, `tts/`: provider-independent contracts and validated calls.
-- `sessions/`: Orchestrator-held records and ACP execution capability.
+- `conversation/`: Orchestrator-held records and ACP execution capability.
 - `audio.rs`, `playback.rs`: PCM frames and actual playback feedback contracts.
 
 The session-bound voice runtime, legacy handles, VoiceBackend, cascade assembly, wake

@@ -3,9 +3,8 @@
 
 use std::{sync::Arc, time::Duration};
 
-use furica_executor::sessions::{
-    AcpSessionState, Answer, QuestionKind, QuestionState, RunState, SessionData, SessionEvent,
-    SessionManager,
+use furica_executor::conversation::{
+    Answer, Conversation, JournalData, JournalEvent, QuestionKind, QuestionState, RunState,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -30,38 +29,31 @@ async fn acp_agent_round_trip_answers_permission_and_elicitation() {
     let executor = Arc::new(AcpExecutor::new(config).unwrap());
 
     let directory = tempfile::tempdir().unwrap();
-    let manager = SessionManager::new(
-        SessionData::default(),
+    let manager = Conversation::new(
+        JournalData::default(),
         executor,
         directory.path().to_path_buf(),
         limits(),
     )
     .unwrap();
     let mut events = manager.subscribe();
-    let conversation = Uuid::new_v4();
-    let mut model = ExecutionDriver::connect(manager.clone(), conversation)
-        .await
-        .unwrap();
+    let mut model = ExecutionDriver::new(manager.clone());
 
-    let started = model
-        .start(conversation, "acp-1", "first".into())
-        .await
-        .unwrap();
+    let started = model.start("acp-1", "first".into()).await.unwrap();
     let permission = next_matching(&mut events, |event| {
         matches!(
             event,
-            SessionEvent::QuestionAsked { question, .. }
+            JournalEvent::QuestionAsked { question, .. }
                 if matches!(question.kind, QuestionKind::Permission { .. })
         )
     })
     .await;
     let permission_id = match permission {
-        SessionEvent::QuestionAsked { question, .. } => question.id,
+        JournalEvent::QuestionAsked { question, .. } => question.id,
         _ => unreachable!(),
     };
     let answered = model
         .answer(
-            conversation,
             permission_id,
             Answer::Submit {
                 content: json!({"option_id": "allow"}),
@@ -72,32 +64,23 @@ async fn acp_agent_round_trip_answers_permission_and_elicitation() {
     assert_eq!(answered.state, QuestionState::Answered);
     let first = wait_run(&manager, started.id).await;
     assert_eq!(first.state, RunState::Completed);
-    assert!(first.summary.contains("round 1"));
+    assert_eq!(first.session_id.as_deref(), Some("sess-1"));
 
-    let second = model
-        .continue_task(
-            conversation,
-            "acp-2",
-            started.acp_session_id,
-            "second".into(),
-        )
-        .await
-        .unwrap();
+    let second = model.start("acp-2", "second".into()).await.unwrap();
     let elicitation = next_matching(&mut events, |event| {
         matches!(
             event,
-            SessionEvent::QuestionAsked { question, .. }
+            JournalEvent::QuestionAsked { question, .. }
                 if matches!(question.kind, QuestionKind::Elicitation { .. })
         )
     })
     .await;
     let elicitation_id = match elicitation {
-        SessionEvent::QuestionAsked { question, .. } => question.id,
+        JournalEvent::QuestionAsked { question, .. } => question.id,
         _ => unreachable!(),
     };
     model
         .answer(
-            conversation,
             elicitation_id,
             Answer::Submit {
                 content: json!({"name": "Ada"}),
@@ -107,50 +90,22 @@ async fn acp_agent_round_trip_answers_permission_and_elicitation() {
         .unwrap();
     let second = wait_run(&manager, second.id).await;
     assert_eq!(second.state, RunState::Completed);
-    assert!(second.summary.contains("round 2"));
+    assert_eq!(second.session_id.as_deref(), Some("sess-1"));
 
-    let third = model
-        .continue_task(
-            conversation,
-            "acp-3",
-            started.acp_session_id,
-            "third".into(),
-        )
-        .await
-        .unwrap();
+    let third = model.start("acp-3", "third".into()).await.unwrap();
     wait_until(|| manager.run(third.id).unwrap().state == RunState::Running).await;
-    model
-        .cancel(conversation, started.acp_session_id)
-        .await
-        .unwrap();
+    model.cancel(third.id).await.unwrap();
     assert_eq!(
         wait_run(&manager, third.id).await.state,
         RunState::Cancelled
     );
-    assert_eq!(
-        manager.acp_session(started.acp_session_id).unwrap().state,
-        AcpSessionState::Ready
-    );
 
-    let fourth = model
-        .continue_task(
-            conversation,
-            "acp-4",
-            started.acp_session_id,
-            "fourth".into(),
-        )
-        .await
-        .unwrap();
+    let fourth = model.start("acp-4", "fourth".into()).await.unwrap();
     assert_eq!(
         wait_run(&manager, fourth.id).await.state,
         RunState::Completed
     );
 
-    model
-        .close(conversation, started.acp_session_id)
-        .await
-        .unwrap();
-    wait_session(&manager, started.acp_session_id, AcpSessionState::Closed).await;
     manager.shutdown(Duration::from_secs(3)).await.unwrap();
 }
 
@@ -167,32 +122,26 @@ async fn question_wait_does_not_consume_the_run_budget() {
     let executor = Arc::new(AcpExecutor::new(config).unwrap());
 
     let directory = tempfile::tempdir().unwrap();
-    let manager = SessionManager::new(
-        SessionData::default(),
+    let manager = Conversation::new(
+        JournalData::default(),
         executor,
         directory.path().to_path_buf(),
         limits(),
     )
     .unwrap();
     let mut events = manager.subscribe();
-    let conversation = Uuid::new_v4();
-    let mut model = ExecutionDriver::connect(manager.clone(), conversation)
-        .await
-        .unwrap();
-    let started = model
-        .start(conversation, "pause-1", "ask".into())
-        .await
-        .unwrap();
+    let mut model = ExecutionDriver::new(manager.clone());
+    let started = model.start("pause-1", "ask".into()).await.unwrap();
     let permission = next_matching(&mut events, |event| {
         matches!(
             event,
-            SessionEvent::QuestionAsked { question, .. }
+            JournalEvent::QuestionAsked { question, .. }
                 if matches!(question.kind, QuestionKind::Permission { .. })
         )
     })
     .await;
     let question_id = match permission {
-        SessionEvent::QuestionAsked { question, .. } => question.id,
+        JournalEvent::QuestionAsked { question, .. } => question.id,
         _ => unreachable!(),
     };
 
@@ -201,7 +150,6 @@ async fn question_wait_does_not_consume_the_run_budget() {
     tokio::time::sleep(Duration::from_millis(600)).await;
     model
         .answer(
-            conversation,
             question_id,
             Answer::Submit {
                 content: json!({"option_id": "allow"}),
@@ -212,11 +160,6 @@ async fn question_wait_does_not_consume_the_run_budget() {
     let run = wait_run(&manager, started.id).await;
     assert_eq!(run.state, RunState::Completed);
 
-    model
-        .close(conversation, started.acp_session_id)
-        .await
-        .unwrap();
-    wait_session(&manager, started.acp_session_id, AcpSessionState::Closed).await;
     manager.shutdown(Duration::from_secs(3)).await.unwrap();
 }
 
@@ -230,9 +173,11 @@ async fn v1_case(
 ) -> (
     furica_executor::Result<()>,
     Vec<serde_json::Value>,
-    Vec<furica_executor::sessions::ExecutionEvent>,
+    Vec<furica_executor::conversation::ExecutionEvent>,
 ) {
-    use furica_executor::sessions::{AcpSession, ExecutionEvent, ExecutionInput, Executor};
+    use furica_executor::conversation::{
+        AgentInvocation, ExecutionEvent, ExecutionInput, Executor,
+    };
     use tokio::sync::mpsc;
     use tokio_util::sync::CancellationToken;
 
@@ -267,17 +212,10 @@ async fn v1_case(
         Duration::from_secs(5)
     };
     let executor = AcpExecutor::new(config).unwrap();
-    let session = AcpSession {
+    let session = AgentInvocation {
         id: Uuid::new_v4(),
-        session_id: Uuid::new_v4(),
-        remote_session_id: None,
-        state: AcpSessionState::Opening,
         workspace: directory.path().to_path_buf(),
         agent_id: "test-agent".into(),
-        updated_at_ms: 0,
-        created_at_ms: 0,
-        last_activity_ms: 0,
-        error: None,
     };
     let (sender, inputs) = mpsc::unbounded_channel();
     let (events, mut receiver) = mpsc::channel(64);
@@ -285,7 +223,7 @@ async fn v1_case(
     let worker_cancel = cancel.clone();
     let mut worker = tokio::spawn(async move {
         executor
-            .run_session(session, inputs, events, worker_cancel)
+            .execute_run(session, inputs, events, worker_cancel)
             .await
     });
     let run_id = Uuid::new_v4();
@@ -329,9 +267,6 @@ async fn v1_case(
                                 ExecutionInput::Answer { question_id: question.id, answer: Answer::Submit { content: json!("allow") } }
                             };
                             sender.as_ref().unwrap().send(input).unwrap();
-                        },
-                        ExecutionEvent::RunFinished { .. } if action != "ignore-cancel" && action != "close-active" && action != "shutdown-active" => {
-                            sender.as_ref().unwrap().send(ExecutionInput::Close).unwrap_or_else(|error| panic!("{scenario}/{action}: {error}"));
                         },
                         _ => {},
                     }
@@ -426,7 +361,7 @@ async fn v1_negotiation_rejects_unsupported_versions_and_authentication_before_o
 
 #[tokio::test(flavor = "multi_thread")]
 async fn v1_prompt_results_permissions_and_cancellation_follow_the_wire_contract() {
-    use furica_executor::sessions::ExecutionEvent;
+    use furica_executor::conversation::ExecutionEvent;
     for (action, state, reason) in [
         ("normal", RunState::Completed, "end_turn"),
         ("permission", RunState::Completed, "end_turn"),
@@ -491,7 +426,9 @@ async fn v1_prompt_results_permissions_and_cancellation_follow_the_wire_contract
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires FURICA_ACP_COMMAND and optional FURICA_ACP_ARGS (JSON array)"]
 async fn external_v1_agent_opens_and_closes() {
-    use furica_executor::sessions::{AcpSession, ExecutionEvent, ExecutionInput, Executor};
+    use furica_executor::conversation::{
+        AgentInvocation, ExecutionEvent, ExecutionInput, Executor,
+    };
     use tokio::sync::mpsc;
     use tokio_util::sync::CancellationToken;
 
@@ -502,129 +439,35 @@ async fn external_v1_agent_opens_and_closes() {
             .expect("FURICA_ACP_ARGS must be a JSON string array");
     config.auth_method = std::env::var("FURICA_ACP_AUTH_METHOD").ok();
     let directory = tempfile::tempdir().unwrap();
-    let session = AcpSession {
+    let session = AgentInvocation {
         id: Uuid::new_v4(),
-        session_id: Uuid::new_v4(),
-        remote_session_id: None,
-        state: AcpSessionState::Opening,
         workspace: directory.path().to_path_buf(),
         agent_id: "test-agent".into(),
-        updated_at_ms: 0,
-        created_at_ms: 0,
-        last_activity_ms: 0,
-        error: None,
     };
     let executor =
         AcpExecutor::in_workspace(config, Vec::new(), directory.path().to_owned()).unwrap();
     let (sender, inputs) = mpsc::unbounded_channel();
     let (events, mut receiver) = mpsc::channel(64);
     let cancel = CancellationToken::new();
-    let execution = executor.run_session(session, inputs, events, cancel);
+    let execution = executor.execute_run(session, inputs, events, cancel);
     tokio::pin!(execution);
     tokio::time::timeout(Duration::from_secs(30), async {
         tokio::select! {
             result = &mut execution => panic!("agent exited before opening: {result:?}"),
             event = receiver.recv() => match event {
-                Some(ExecutionEvent::Opened { remote_session_id, .. }) => assert!(!remote_session_id.is_empty()),
+                Some(ExecutionEvent::Opened { agent_id, .. }) => assert!(!agent_id.is_empty()),
                 event => panic!("expected session open: {event:?}"),
             }
         }
         sender.send(ExecutionInput::Close).unwrap();
         execution.await.unwrap();
-    }).await.expect("external ACP agent timed out");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn complete_messages_and_structured_tool_results_are_available_to_the_orchestrator() {
-    use furica_executor::sessions::{MessageContent, MessageState, ToolCallState};
-    let directory = tempfile::tempdir().unwrap();
-    let mut config = AcpConfig::new("python3");
-    config.agent_id = "test-profile".into();
-    config.args = vec![
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/v1_agent.py")
-            .to_string_lossy()
-            .into_owned(),
-        "records".into(),
-        directory
-            .path()
-            .join("wire.jsonl")
-            .to_string_lossy()
-            .into_owned(),
-        "--close".into(),
-    ];
-    let manager = SessionManager::new(
-        SessionData::default(),
-        Arc::new(AcpExecutor::new(config).unwrap()),
-        directory.path().to_path_buf(),
-        limits(),
-    )
-    .unwrap();
-    let owner = manager.create_session().unwrap().id;
-    let mut model = ExecutionDriver::connect(manager.clone(), owner)
-        .await
-        .unwrap();
-    let run = model
-        .prepare(owner, "records", "records".into())
-        .await
-        .unwrap();
-    let mut data = SessionData::default();
-    receive_records(&manager, &mut data);
-    assert_eq!(wait_run(&manager, run.id).await.state, RunState::Completed);
-    let contexts = manager.acp_sessions(owner).unwrap();
-    assert_eq!(contexts.len(), 1);
-    assert_eq!(contexts[0].id, run.acp_session_id);
-    let status = manager.status(owner, contexts[0].id).unwrap();
-    assert_eq!(status.runs[0].state, RunState::Completed);
-    assert!(status.pending_questions.is_empty());
-    wait_until(|| {
-        receive_records(&manager, &mut data);
-        data.messages
-            .iter()
-            .all(|m| m.state != MessageState::Streaming)
     })
-    .await;
-    data.validate().unwrap();
-    let message = data
-        .messages
-        .iter()
-        .find(|m| m.source_message_id.as_deref() == Some("long-message"))
-        .unwrap();
-    assert!(
-        matches!(&message.content,MessageContent::Blocks(blocks) if blocks.len()==1 && blocks[0]["text"].as_str().unwrap().len()==30000)
-    );
-    let annotated = data
-        .messages
-        .iter()
-        .find(|m| m.source_message_id.as_deref() == Some("annotated-message"))
-        .unwrap();
-    assert!(
-        matches!(&annotated.content,MessageContent::Blocks(blocks) if blocks.len()==2 && blocks[0]["_meta"]["example.test/note"]=="first" && blocks[1]["_meta"]["example.test/note"]=="second")
-    );
-    let thought = data
-        .messages
-        .iter()
-        .find(|m| m.source_message_id.as_deref() == Some("reported-thought"))
-        .unwrap();
-    assert!(
-        matches!(&thought.content,MessageContent::Blocks(blocks) if blocks[0]["type"]=="reasoning" && blocks[0]["_meta"]["example.test/note"]=="keep")
-    );
-    let tool = &data.tool_calls[0];
-    assert_eq!(tool.name.as_deref(), Some("read_file"));
-    assert_eq!(tool.state, ToolCallState::Completed);
-    assert_eq!(tool.input, Some(json!({"path":"main.rs"})));
-    assert_eq!(tool.output, Some(json!({"text":"whole file"})));
-    assert_eq!(tool.content.len(), 1);
-    assert_eq!(tool.locations.len(), 1);
-    assert_eq!(data.acp_sessions[0].agent_id, "test-profile");
-    assert!(manager.main_history(owner).unwrap().is_empty());
-    model.close(owner, run.acp_session_id).await.unwrap();
-    manager.shutdown(Duration::from_secs(3)).await.unwrap();
+    .await
+    .expect("external ACP agent timed out");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_oversized_message_interrupts_execution_instead_of_reporting_truncated_success() {
-    use furica_executor::sessions::{MAX_MESSAGE_BYTES, MessageContent, MessageState};
+async fn large_agent_output_does_not_accumulate_in_the_journal() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = AcpConfig::new("python3");
     config.args = vec![
@@ -635,25 +478,18 @@ async fn an_oversized_message_interrupts_execution_instead_of_reporting_truncate
         "overflow".into(),
         dir.path().join("wire.jsonl").to_string_lossy().into_owned(),
     ];
-    let manager = SessionManager::new(
-        SessionData::default(),
+    let manager = Conversation::new(
+        JournalData::default(),
         Arc::new(AcpExecutor::new(config).unwrap()),
         dir.path().to_path_buf(),
         limits(),
     )
     .unwrap();
-    let owner = manager.create_session().unwrap().id;
-    let mut model = ExecutionDriver::connect(manager.clone(), owner)
-        .await
-        .unwrap();
-    let run = model
-        .prepare(owner, "overflow", "overflow".into())
-        .await
-        .unwrap();
-    let mut data = SessionData::default();
+    let mut model = ExecutionDriver::new(manager.clone());
+    let run = model.prepare("overflow", "overflow".into()).await.unwrap();
+    let mut data = JournalData::default();
     receive_records(&manager, &mut data);
-    // This case transports and repeatedly assembles >4 MiB in debug builds.
-    // It validates the record limit, not a three-second performance deadline.
+    // The agent streams more than 4 MiB across separate updates.
     let outcome = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let run = manager.run(run.id).unwrap();
@@ -665,23 +501,18 @@ async fn an_oversized_message_interrupts_execution_instead_of_reporting_truncate
     })
     .await
     .unwrap();
-    assert_eq!(outcome.state, RunState::Interrupted);
+    assert_eq!(outcome.state, RunState::Completed);
     receive_records(&manager, &mut data);
     data.validate().unwrap();
-    let message = data
-        .messages
-        .iter()
-        .find(|message| message.source_message_id.as_deref() == Some("too-long"))
-        .unwrap();
-    assert_eq!(message.state, MessageState::Interrupted);
-    assert!(
-        matches!(&message.content,MessageContent::Blocks(blocks) if blocks[0]["text"].as_str().unwrap().len()<MAX_MESSAGE_BYTES)
-    );
+    assert!(data.messages.is_empty() && data.tool_calls.is_empty());
+    assert!(manager.agent_history(run.id).await.is_err());
+    let wire = std::fs::read_to_string(dir.path().join("wire.jsonl")).unwrap();
+    assert!(!wire.contains("session/load"));
     manager.shutdown(Duration::from_secs(3)).await.unwrap();
 }
 
 // A orchestrator-side projection reconstructed only from acknowledged public messages.
-fn receive_records(manager: &SessionManager, data: &mut SessionData) {
+fn receive_records(manager: &Conversation, data: &mut JournalData) {
     macro_rules! put {
         ($records:expr, $record:expr) => {{
             let record = $record;
@@ -695,12 +526,9 @@ fn receive_records(manager: &SessionManager, data: &mut SessionData) {
     while let Some((sequence, events)) = manager.pending_messages().unwrap() {
         for event in events {
             match event {
-                SessionEvent::SessionChanged(v) => put!(data.sessions, v),
-                SessionEvent::MessageRecorded(v) => put!(data.messages, v),
-                SessionEvent::AcpSessionChanged(v) => put!(data.acp_sessions, v),
-                SessionEvent::RunChanged { run, .. } => put!(data.runs, run),
-                SessionEvent::ToolCallRecorded(v) => put!(data.tool_calls, v),
-                SessionEvent::QuestionChanged(v) => put!(data.questions, v),
+                JournalEvent::MessageRecorded(v) => put!(data.messages, v),
+                JournalEvent::RunChanged { run, .. } => put!(data.runs, run),
+                JournalEvent::ToolCallRecorded(v) => put!(data.tool_calls, v),
                 other => panic!("unexpected transient delivery: {other:?}"),
             }
         }

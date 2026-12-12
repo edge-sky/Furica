@@ -50,9 +50,22 @@ struct Callback {
     scheduler: TaskScheduler,
     events: mpsc::UnboundedSender<(Uuid, TaskEvent)>,
     ack: bool,
+    invoked: Option<mpsc::UnboundedSender<()>>,
 }
 #[async_trait]
 impl TaskCallback for Callback {
+    async fn tool_request(
+        &self,
+        id: Uuid,
+        call: ToolCall,
+        history: &[ModelMessage],
+    ) -> Result<serde_json::Value> {
+        assert_eq!(call.call_id, "call");
+        assert!(self.scheduler.query(id).is_ok());
+        assert!(matches!(history.last(), Some(ModelMessage::Assistant(_))));
+        self.invoked.as_ref().unwrap().send(()).unwrap();
+        Ok(serde_json::json!({"accepted":true}))
+    }
     async fn event(&self, id: Uuid, event: TaskEvent) -> Result<()> {
         if self.ack
             && let TaskEvent::Record { sequence, .. } = &event
@@ -73,7 +86,6 @@ fn request(model: Arc<dyn TextModel>) -> TaskRequest {
             reasoning: None,
         },
         model,
-        tools: None,
         max_messages: 64,
         max_context_bytes: 65536,
         max_rounds: 8,
@@ -104,6 +116,7 @@ async fn concurrency_cancellation_and_steering_are_isolated() {
         scheduler: scheduler.clone(),
         events,
         ack: true,
+        invoked: None,
     });
     let a = scheduler
         .submit(request(model.clone()), callback.clone())
@@ -127,14 +140,6 @@ async fn concurrency_cancellation_and_steering_are_isolated() {
     assert!(matches!(result.result,Some(TaskResult::Model(r)) if r.message.text()=="final answer"));
     assert!(scheduler.steer(a, "too late".into()).is_err());
 }
-struct Tool(mpsc::UnboundedSender<()>);
-#[async_trait]
-impl TaskTools for Tool {
-    async fn invoke(&self, _: ToolCall, _: CancellationToken) -> Result<serde_json::Value> {
-        self.0.send(()).unwrap();
-        Ok(serde_json::json!({"ok":true}))
-    }
-}
 #[tokio::test]
 async fn complete_request_keeps_tool_rounds_and_waits_for_saved_records() {
     let scheduler = TaskScheduler::new(2).unwrap();
@@ -142,13 +147,12 @@ async fn complete_request_keeps_tool_rounds_and_waits_for_saved_records() {
     let (events, mut received) = mpsc::unbounded_channel();
     let (invoked, mut invocations) = mpsc::unbounded_channel();
     let mut task = request(Arc::new(Model(calls)));
-    if let TaskRequest::Generate { request, tools, .. } = &mut task {
+    if let TaskRequest::Generate { request, .. } = &mut task {
         request.tools.push(ToolDefinition {
             name: "tool".into(),
             description: None,
             parameters: serde_json::json!({"type":"object"}),
         });
-        *tools = Some(Arc::new(Tool(invoked)));
     }
     let id = scheduler
         .submit(
@@ -157,6 +161,7 @@ async fn complete_request_keeps_tool_rounds_and_waits_for_saved_records() {
                 scheduler: scheduler.clone(),
                 events,
                 ack: false,
+                invoked: Some(invoked),
             }),
         )
         .unwrap();
@@ -235,6 +240,7 @@ async fn speech_uses_same_scheduler_and_synthesis_waits_for_actual_playback() {
         scheduler: scheduler.clone(),
         events,
         ack: true,
+        invoked: None,
     });
     let recognition = scheduler
         .submit(
@@ -324,6 +330,7 @@ async fn unsaved_record_times_out_and_terminal_snapshots_do_not_exhaust_capacity
         scheduler: scheduler.clone(),
         events,
         ack: false,
+        invoked: None,
     });
     let first = scheduler.submit(task, callback.clone()).unwrap();
     let (_, reply) = requests.recv().await.unwrap();
@@ -361,6 +368,7 @@ async fn interrupted_speech_finishes_with_real_progress_without_cancelling_a_mod
         scheduler: scheduler.clone(),
         events,
         ack: true,
+        invoked: None,
     });
     let primary = scheduler
         .submit(request(Arc::new(Model(calls))), callback.clone())
@@ -401,4 +409,54 @@ async fn interrupted_speech_finishes_with_real_progress_without_cancelling_a_mod
     assert_eq!(scheduler.query(primary).unwrap().state, TaskState::Running);
     reply.send(answer("still running independently")).unwrap();
     assert_eq!(done(&scheduler, primary).await.state, TaskState::Completed);
+}
+
+#[tokio::test]
+async fn only_the_final_snapshot_is_settled_even_when_terminal_delivery_fails() {
+    struct RejectTerminal {
+        scheduler: TaskScheduler,
+        settled: mpsc::UnboundedSender<(Uuid, TaskSnapshot)>,
+    }
+    #[async_trait]
+    impl TaskCallback for RejectTerminal {
+        async fn event(&self, id: Uuid, event: TaskEvent) -> Result<()> {
+            match event {
+                TaskEvent::Record { sequence, .. } => self.scheduler.acknowledge(id, sequence),
+                TaskEvent::State(TaskState::Completed) => Err(furica_executor::Error::Closed),
+                _ => Ok(()),
+            }
+        }
+        fn settled(&self, id: Uuid, snapshot: &TaskSnapshot) {
+            self.settled.send((id, snapshot.clone())).unwrap();
+        }
+    }
+    let scheduler = TaskScheduler::new(1).unwrap();
+    let (calls, mut turns) = mpsc::unbounded_channel();
+    let (settled, mut final_states) = mpsc::unbounded_channel();
+    let id = scheduler
+        .submit(
+            request(Arc::new(Model(calls))),
+            Arc::new(RejectTerminal {
+                scheduler: scheduler.clone(),
+                settled,
+            }),
+        )
+        .unwrap();
+    turns
+        .recv()
+        .await
+        .unwrap()
+        .1
+        .send(answer("provisional success"))
+        .unwrap();
+    let (task, snapshot) = tokio::time::timeout(Duration::from_secs(3), final_states.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(task, id);
+    assert_eq!(snapshot.state, TaskState::Failed);
+    assert_eq!(scheduler.query(id).unwrap().state, snapshot.state);
+    assert_eq!(snapshot.error.as_deref(), Some("terminal callback failed"));
+    assert!(snapshot.result.is_none());
+    assert!(final_states.recv().await.is_none());
 }

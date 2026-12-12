@@ -3,7 +3,7 @@ use furica_executor::{
     tasks::{TaskEvent, TaskResult, TaskState},
     text_model::{AssistantMessage, FinishReason, ModelContent, ModelContinuation, ModelResponse},
 };
-use furica_orchestrator::infrastructure::sqlite::SessionStore;
+use furica_orchestrator::infrastructure::sqlite::JournalStore;
 use std::time::Duration;
 
 async fn shell(directory: &std::path::Path) -> Arc<ShellState> {
@@ -57,7 +57,7 @@ async fn configuration_errors_keep_the_field_path_across_ipc_and_preserve_saved_
 async fn task_queries_reuse_orchestrator_projection_and_durable_history() {
     let dir = tempfile::tempdir().unwrap();
     let state = shell(dir.path()).await;
-    let store = SessionStore::new(
+    let store = JournalStore::new(
         dir.path().join("data/configuration.sqlite3"),
         64 * 1024 * 1024,
     );
@@ -78,7 +78,7 @@ async fn task_queries_reuse_orchestrator_projection_and_durable_history() {
         TaskEvent::Result(result),
         TaskEvent::State(TaskState::Completed),
     ] {
-        store.task_event(task, None, "reply", &event).unwrap();
+        store.task_event(task, "reply", &event).unwrap();
     }
     let page = state
         .dispatch("tasks", json!({"offset":0,"limit":51}))
@@ -202,8 +202,12 @@ async fn ipc_validates_task_identity_and_pagination_and_uses_unbound_input() {
             .await
             .is_err()
     );
+    assert!(state.dispatch("sessions", json!({})).await.is_err());
     assert_eq!(
-        state.dispatch("sessions", json!({})).await.unwrap()["total"],
+        state
+            .dispatch("messages", json!({"tag":"话题"}))
+            .await
+            .unwrap()["total"],
         0
     );
     assert!(state.dispatch("text", json!({"text":"old"})).await.is_err());

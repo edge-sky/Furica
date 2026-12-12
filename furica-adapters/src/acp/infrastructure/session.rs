@@ -43,7 +43,7 @@ pub(super) async fn drive(
     routes: Routes,
     route: Arc<Route>,
     config: AcpConfig,
-    session: AcpSession,
+    session: AgentInvocation,
     inputs: SessionInputs,
 ) -> std::result::Result<(), agent_client_protocol::Error> {
     let supports_close = runtime.supports_close();
@@ -86,7 +86,7 @@ pub(super) async fn drive(
         events
             .send(ExecutionEvent::Opened {
                 agent_id: config.agent_id.clone(),
-                remote_session_id: remote_session_id.to_string(),
+                session_id: remote_session_id.to_string(),
             })
             .await
             .map_err(|_| protocol_error("event receiver closed"))?;
@@ -134,7 +134,8 @@ pub(super) async fn drive(
                                         state: RunState::Cancelled, summary: String::new(), error: None,
                                         stop_reason: Some("cancelled_before_prompt".into()),
                                     }}).await.map_err(|_| protocol_error("event receiver closed"))?;
-                                    continue;
+                                    cleanup(&runtime, &route, &connection, &remote_session_id, supports_close, config.cancel_timeout).await?;
+                                    return Ok(());
                                 }
                                 Some(ExecutionInput::Close) | None => {
                                     cleanup(&runtime, &route, &connection, &remote_session_id, supports_close, config.cancel_timeout).await?;
@@ -185,11 +186,11 @@ pub(super) async fn drive(
                     let (outcome, next) = match end {
                         PromptEnd::Response(response) => (
                             response_outcome(response, summary, false),
-                            NextAction::Continue,
+                            NextAction::Close,
                         ),
                         PromptEnd::Timeout(Ok(response)) => (
                             response_outcome(response, summary, true),
-                            NextAction::Continue,
+                            NextAction::Close,
                         ),
                         PromptEnd::Timeout(Err(error)) => (
                             interrupted_outcome(
@@ -202,7 +203,7 @@ pub(super) async fn drive(
                         ),
                         PromptEnd::CancelRun(Ok(response)) => (
                             response_outcome(response, summary, false),
-                            NextAction::Continue,
+                            NextAction::Close,
                         ),
                         PromptEnd::CancelRun(Err(error)) => (
                             interrupted_outcome(
@@ -239,7 +240,6 @@ pub(super) async fn drive(
                         .await
                         .map_err(|_| protocol_error("event receiver closed"))?;
                     match next {
-                        NextAction::Continue => {}
                         NextAction::Close => {
                             cancel_all_waiters(&waiters, &question_tx);
                             let close = cleanup(

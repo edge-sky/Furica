@@ -12,7 +12,7 @@ fn minimal(path: &std::path::Path) -> OrchestratorConfig {
     serde_json::from_value(json!({
         "workspace": path,
         "limits": {
-            "max_acp_sessions": 0, "max_runs": 0, "question_timeout_ms": 0,
+            "max_agent_connections": 0, "max_runs": 0, "question_timeout_ms": 0,
             "inference_timeout_ms": 0,
             "max_history_messages": 0, "max_context_bytes": 0, "max_output_tokens": 0,
             "max_utterance_ms": 0, "max_generated_audio_ms": 0,
@@ -33,7 +33,6 @@ async fn no_capabilities_need_no_credentials_or_inference_parameters() {
     let path = directory.path().join("configuration.sqlite3");
     let (store, _) = ConfigStore::open(&path, Some(&config)).unwrap();
     let orchestrator = Orchestrator::new(components, path.clone()).await.unwrap();
-    let session = support::seed_session(directory.path());
     assert_eq!(
         orchestrator.input("hello".into()).await.unwrap_err().code,
         "model_unavailable"
@@ -55,10 +54,7 @@ async fn no_capabilities_need_no_credentials_or_inference_parameters() {
         .await
         .unwrap();
     let orchestrator = Orchestrator::new(components, path).await.unwrap();
-    assert_eq!(
-        orchestrator.session_status(session.id).await.unwrap()["session"]["id"],
-        session.id.to_string()
-    );
+    assert!(orchestrator.query().await.unwrap().messages.is_empty());
     orchestrator.shutdown().await.unwrap();
 }
 
@@ -95,11 +91,11 @@ fn recognition_and_synthesis_are_independently_optional() {
 
 #[test]
 fn orchestrator_owns_runtime_parameter_validation() {
-    use furica_executor::sessions::SessionLimits;
-    let limits = SessionLimits {
+    use furica_executor::conversation::AgentLimits;
+    let limits = AgentLimits {
         max_runs: 0,
         ..Default::default()
     };
-    assert!(runtime::validate_session_limits(&limits).is_err());
+    assert!(runtime::validate_agent_limits(&limits).is_err());
     runtime::validate_agents(&[], &limits).unwrap();
 }

@@ -10,13 +10,12 @@ system = '''
 
 ## 功能使用
 以本次模型请求实际提供的工具名称、参数和约束为准。
-需要外部编码 agent 执行任务时，使用 prepare_run；在已有 ACP 会话中继续任务时使用 prepare_next_run。
-准备成功或 accepted 只表示请求已接受，必须收到执行结果后才能报告任务完成。
-需要了解执行情况时使用 get_execution_status，以实际状态和结果为依据。
-通过 answer_question 回答 agent 提出的问题；涉及用户尚未表达的选择时，先向用户确认。
-用户要求停止执行轮次时使用 cancel_run；释放 ACP 会话时使用 close_acp_session。
-调用后依据返回结果说明状态，不把取消请求已接受当作执行已经停止。
-当 speak 工具可用且需要语音输出时，通过 speak 提交要说的完整文本；普通助手文本只用于显示。
+通过 prepare_run 启动独立的 Agent 任务。需要协作时用 create_subtask 提交后台任务。
+工具只返回受理凭据或拒绝原因。执行结果会单独送达，收到终态后才能报告完成。
+需要状态或历史时，按 run_id 调用 get_execution_status 或 get_agent_history，等待结果，避免重复轮询。
+对于 acp_question，已有信息足够时用 answer_question 提交符合表单的答案。信息不足时用 ask_user 转交用户。权限请求由用户决定。
+用户要求停止 Agent 任务时使用 cancel_run，收到终态后再确认停止。
+当 speak 工具可用且需要语音输出时，通过 speak 提交要说的完整文本。普通助手文本只用于显示。
 语音请求被接受不代表合成或播放完成，不因尚未播放而重复提交。
 
 ## 上下文处理

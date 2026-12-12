@@ -1,17 +1,17 @@
-use furica_executor::sessions::{AcpSessionState, SessionEvent, SessionLimits, SessionManager};
+use furica_executor::conversation::{AgentLimits, Conversation, JournalEvent};
 use std::time::Duration;
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
-pub fn limits() -> SessionLimits {
-    SessionLimits {
-        max_acp_sessions: 2,
+pub fn limits() -> AgentLimits {
+    AgentLimits {
+        max_agent_connections: 2,
         max_runs: 8,
         question_timeout: Duration::from_secs(5),
     }
 }
 
-pub async fn wait_run(manager: &SessionManager, run_id: Uuid) -> furica_executor::sessions::Run {
+pub async fn wait_run(manager: &Conversation, run_id: Uuid) -> furica_executor::conversation::Run {
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             let run = manager.run(run_id).unwrap();
@@ -35,23 +35,10 @@ pub async fn wait_until(mut condition: impl FnMut() -> bool) {
     .expect("condition becomes true")
 }
 
-pub async fn wait_session(manager: &SessionManager, session_id: Uuid, state: AcpSessionState) {
-    tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            if manager.acp_session(session_id).unwrap().state == state {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("session reaches the expected state")
-}
-
 pub async fn next_matching(
-    events: &mut broadcast::Receiver<SessionEvent>,
-    predicate: impl Fn(&SessionEvent) -> bool,
-) -> SessionEvent {
+    events: &mut broadcast::Receiver<JournalEvent>,
+    predicate: impl Fn(&JournalEvent) -> bool,
+) -> JournalEvent {
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             let event = events.recv().await.expect("task event stream");
@@ -62,4 +49,34 @@ pub async fn next_matching(
     })
     .await
     .expect("matching task event")
+}
+
+pub fn submit_run(
+    manager: &Conversation,
+    key: &str,
+    prompt: String,
+) -> furica_executor::Result<furica_executor::conversation::Run> {
+    use furica_executor::tasks::*;
+    struct Sink;
+    #[async_trait::async_trait]
+    impl TaskCallback for Sink {
+        async fn event(&self, _id: Uuid, _event: TaskEvent) -> furica_executor::Result<()> {
+            Ok(())
+        }
+    }
+    let agent = &manager.agents()[0];
+    let id = TaskScheduler::new(1)?.submit(
+        TaskRequest::Acp {
+            conversation: manager.clone(),
+            operation: AcpOperation::Run {
+                request_key: key.to_owned(),
+                agent_id: agent.id.clone(),
+                workspace_id: agent.workspaces[0].id.clone(),
+                prompt,
+                tags: Default::default(),
+            },
+        },
+        std::sync::Arc::new(Sink),
+    )?;
+    manager.run(id)
 }

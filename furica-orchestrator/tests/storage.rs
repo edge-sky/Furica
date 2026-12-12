@@ -1,6 +1,6 @@
 mod support;
 use furica_orchestrator::{
-    infrastructure::sqlite::ConfigStore, infrastructure::sqlite::SessionStore,
+    infrastructure::sqlite::ConfigStore, infrastructure::sqlite::JournalStore,
 };
 use serde_json::json;
 use std::sync::{Arc, atomic::Ordering};
@@ -20,7 +20,7 @@ fn sqlite_initialization_commit_and_rollback_are_explicit() {
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))
             .unwrap(),
-        7
+        9
     );
     assert_eq!(
         ConfigStore::open(&path, Some(&c)).err().unwrap().code,
@@ -40,7 +40,7 @@ fn sqlite_initialization_commit_and_rollback_are_explicit() {
     db.execute_batch("CREATE TRIGGER fail_save BEFORE INSERT ON host_configuration BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap();
     assert!(store.save(&original).is_err());
     assert_eq!(store.read().unwrap().limits.inference_timeout_ms, 42_000);
-    db.execute_batch("PRAGMA user_version=8;").unwrap();
+    db.execute_batch("PRAGMA user_version=10;").unwrap();
     assert_eq!(
         ConfigStore::open(&path, None).err().unwrap().code,
         "unsupported_database"
@@ -196,13 +196,20 @@ fn migration_applies_defaults_and_structured_reads_reject_invalid_values() {
 }
 
 #[test]
-fn v5_migration_removes_http_settings_and_preserves_sessions_and_configuration() {
+fn v5_migration_removes_http_settings_and_preserves_messages_and_configuration() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.sqlite");
     let original = config(dir.path());
     ConfigStore::open(&path, Some(&original)).unwrap();
-    let sessions = SessionStore::new(path.clone(), 64 * 1024 * 1024);
-    let session = sessions.create_session().unwrap();
+    let journal = JournalStore::new(path.clone(), 64 * 1024 * 1024);
+    let message = test_message(1);
+    journal
+        .receive(
+            uuid::Uuid::new_v4(),
+            1,
+            &[furica_executor::conversation::JournalEvent::MessageRecorded(message.clone())],
+        )
+        .unwrap();
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch(
         "ALTER TABLE host_configuration ADD COLUMN http_listen TEXT NOT NULL DEFAULT '127.0.0.1:8765';
@@ -238,11 +245,11 @@ fn v5_migration_removes_http_settings_and_preserves_sessions_and_configuration()
         serde_json::to_value(&migrated).unwrap(),
         serde_json::to_value(&original).unwrap()
     );
-    assert_eq!(sessions.session(session.id).unwrap().id, session.id);
+    assert_eq!(journal.context().unwrap().messages[0].id, message.id);
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))
             .unwrap(),
-        7
+        9
     );
     assert_eq!(
         db.query_row(
@@ -281,7 +288,7 @@ fn structured_configuration_preserves_catalog_order_references_and_native_values
         max_output_tokens: 999,
         max_utterance_ms: 20001,
         max_generated_audio_ms: 25001,
-        max_acp_sessions: 7,
+        max_agent_connections: 7,
         max_runs: 9,
         question_timeout_ms: 7777,
         heartbeat_timeout_ms: 55555,
@@ -353,11 +360,13 @@ fn structured_configuration_preserves_catalog_order_references_and_native_values
         serde_json::to_value(&original).unwrap()
     );
     assert_eq!(
-        db.query_row("SELECT document FROM sessions WHERE id='kept'", [], |r| {
-            r.get::<_, String>(0)
-        })
+        db.query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name='sessions'",
+            [],
+            |r| r.get::<_, u32>(0)
+        )
         .unwrap(),
-        "unchanged history"
+        0
     );
     assert_eq!(
         db.query_row(
@@ -621,85 +630,75 @@ fn old_database_is_rejected_without_mutation() {
     );
 }
 
+fn test_message(sequence: u64) -> furica_executor::conversation::Message {
+    use furica_executor::conversation::*;
+    Message {
+        id: uuid::Uuid::new_v4(),
+        sequence,
+        category: MessageCategory::Record,
+        route: None,
+        tags: Default::default(),
+        source_message_id: None,
+        role: MessageRole::System,
+        source: MessageSource::System,
+        content: MessageContent::System(format!("message {sequence}")),
+        state: MessageState::Complete,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    }
+}
+
 #[test]
 fn messages_are_transactional_idempotent_and_ordered() {
-    use furica_executor::sessions::{Session, SessionEvent};
+    use furica_executor::conversation::JournalEvent;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("data.sqlite");
     ConfigStore::open(&path, Some(&config(dir.path()))).unwrap();
-    let store = SessionStore::new(&path, 64 * 1024 * 1024);
+    let store = JournalStore::new(&path, 64 * 1024 * 1024);
     let db = rusqlite::Connection::open(&path).unwrap();
     let stream = uuid::Uuid::new_v4();
-    let mut session = Session::new();
-    let first = vec![SessionEvent::SessionChanged(session.clone())];
+    let mut message = test_message(1);
+    let first = vec![JournalEvent::MessageRecorded(message.clone())];
     assert!(store.receive(stream, 2, &first).is_err());
     store.receive(stream, 1, &first).unwrap();
     store.receive(stream, 1, &first).unwrap();
-    session.name = "new name".into();
-    let second = vec![SessionEvent::SessionChanged(session.clone())];
+    message.tags.insert("updated".into());
+    let second = vec![JournalEvent::MessageRecorded(message.clone())];
     assert!(store.receive(stream, 1, &second).is_err());
     db.execute_batch("CREATE TRIGGER fail_receipt BEFORE UPDATE ON received_messages BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap();
     assert!(store.receive(stream, 2, &second).is_err());
-    assert_eq!(store.session(session.id).unwrap().name, "新会话");
+    assert!(store.context().unwrap().messages[0].tags.is_empty());
     db.execute_batch("DROP TRIGGER fail_receipt;").unwrap();
     store.receive(stream, 2, &second).unwrap();
-    assert_eq!(store.session(session.id).unwrap().name, "new name");
-    assert_eq!(store.page(None, "sessions", 0, 1).unwrap()["total"], 1);
-    assert!(SessionStore::new(&path, 1).context(session.id).is_err());
+    assert!(
+        store.context().unwrap().messages[0]
+            .tags
+            .contains("updated")
+    );
+    assert_eq!(store.page(None, "messages", 0, 1).unwrap()["total"], 1);
+    assert!(JournalStore::new(&path, 1).context().is_err());
     assert!(store.receive(stream, 1, &first).is_err());
 }
 
 #[test]
-fn pagination_and_context_are_scoped_to_the_requested_conversation() {
-    use furica_executor::sessions::{
-        Message, MessageContent, MessageRole, MessageSource, MessageState, SessionEvent,
-    };
+fn pagination_filters_the_global_message_sequence_by_exact_tag() {
+    use furica_executor::conversation::JournalEvent;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("data.sqlite");
     ConfigStore::open(&path, Some(&config(dir.path()))).unwrap();
-    let store = SessionStore::new(&path, 64 * 1024 * 1024);
-    let first = store.create_session().unwrap();
-    let other = store.create_session().unwrap();
-    let messages: Vec<_> = (1..=3)
-        .map(|sequence| {
-            SessionEvent::MessageRecorded(Message {
-                category: Default::default(),
-                tags: Default::default(),
-                id: uuid::Uuid::new_v4(),
-                session_id: first.id,
-                acp_session_id: None,
-                run_id: None,
-                source_message_id: None,
-                sequence,
-                role: MessageRole::System,
-                source: MessageSource::System,
-                content: MessageContent::System(format!("message {sequence}")),
-                state: MessageState::Complete,
-                created_at_ms: 1,
-                updated_at_ms: 1,
-            })
+    let store = JournalStore::new(&path, 1024 * 1024);
+    let events: Vec<_> = (1..=4)
+        .map(|i| {
+            let mut m = test_message(i);
+            m.tags.insert(if i % 2 == 0 { "ab" } else { "a" }.into());
+            JournalEvent::MessageRecorded(m)
         })
         .collect();
-    store.receive(uuid::Uuid::new_v4(), 1, &messages).unwrap();
-    let page = store.page(Some(first.id), "messages", 1, 1).unwrap();
-    assert_eq!(page["total"], 3);
-    assert_eq!(page["items"][0]["sequence"], 2);
-    assert_eq!(
-        store.page(Some(other.id), "messages", 0, 50).unwrap()["total"],
-        0
-    );
-    let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute(
-        "UPDATE sessions SET document='broken' WHERE id=?1",
-        [other.id.to_string()],
-    )
-    .unwrap();
-    assert_eq!(store.context(first.id).unwrap().messages.len(), 3);
-    assert!(store.context(other.id).is_err());
-    assert_eq!(
-        store.page(Some(first.id), "messages", 0, 50).unwrap()["total"],
-        3
-    );
+    store.receive(uuid::Uuid::new_v4(), 1, &events).unwrap();
+    let page = store.page(Some("a".into()), "messages", 1, 1).unwrap();
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["items"][0]["sequence"], 3);
+    assert_eq!(store.context().unwrap().messages.len(), 4);
 }
 
 #[tokio::test]
@@ -747,8 +746,8 @@ async fn failed_delivery_never_starts_prepared_work_and_retry_executes_once() {
     orchestrator.flush().await.unwrap();
     assert_eq!(execution.opened.load(Ordering::Acquire), 1);
     orchestrator.shutdown().await.unwrap();
-    let store = SessionStore::new(dir.path().join("configuration.sqlite3"), 64 * 1024 * 1024);
-    let data = store.context(store.session_ids().unwrap()[0]).unwrap();
+    let store = JournalStore::new(dir.path().join("configuration.sqlite3"), 64 * 1024 * 1024);
+    let data = store.context().unwrap();
     data.validate().unwrap();
     assert_eq!(data.runs.len(), 1);
 }
@@ -778,4 +777,263 @@ fn configured_backups_keep_their_own_arguments_and_order_after_restart() {
     );
     original.acp = None;
     assert!(store.save(&original).is_err());
+}
+
+#[test]
+fn v7_preserves_main_messages_and_queue_while_clearing_agent_records() {
+    use furica_executor::conversation::{
+        MessageCategory, MessageContent, MessageRole, MessageSource,
+    };
+    use furica_executor::text_model::ModelMessage;
+    use rusqlite::params;
+    use uuid::Uuid;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v7.sqlite");
+    ConfigStore::open(&path, Some(&config(dir.path()))).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("DROP TABLE messages; DROP TABLE runs; DROP TABLE tool_calls;
+        ALTER TABLE host_configuration RENAME COLUMN max_agent_connections TO max_acp_sessions;
+        PRAGMA user_version=7;
+
+        CREATE TABLE task_runs(task_id TEXT PRIMARY KEY,session_id TEXT,purpose TEXT,state TEXT,result TEXT,error TEXT);").unwrap();
+    for table in [
+        "sessions",
+        "messages",
+        "acp_sessions",
+        "runs",
+        "questions",
+        "tool_calls",
+    ] {
+        db.execute_batch(&format!("CREATE TABLE {table}(id TEXT PRIMARY KEY,session_id TEXT,sequence INTEGER,document TEXT)")).unwrap();
+    }
+    let main = "66757269-6361-4000-8000-000000000001";
+    let other = Uuid::new_v4().to_string();
+    let agent = Uuid::new_v4();
+    let run = Uuid::new_v4();
+    let mut ids = Vec::new();
+    for (index, owner) in [main, other.as_str(), main].into_iter().enumerate() {
+        let old_sequence = if index == 2 { 2 } else { 1 };
+        let mut message = test_message(old_sequence);
+        message.role = MessageRole::User;
+        message.source = MessageSource::UserText;
+        message.content = MessageContent::Model(ModelMessage::User("same topic".into()));
+        message.category = MessageCategory::UserInput;
+        message.tags.insert("Furica".into());
+        if index == 2 {
+            message.category = MessageCategory::Record;
+        }
+        ids.push(message.id);
+        let mut document = serde_json::to_value(message).unwrap();
+        document["session_id"] = json!(owner);
+        document["acp_session_id"] = if index == 2 {
+            document["run_id"] = json!(run);
+            document["content"] = json!({"Blocks":[{"type":"text","text":"work"}]});
+            json!(agent)
+        } else {
+            serde_json::Value::Null
+        };
+        db.execute(
+            "INSERT INTO messages VALUES(?1,?2,?3,?4)",
+            params![
+                ids[index].to_string(),
+                owner,
+                old_sequence,
+                document.to_string()
+            ],
+        )
+        .unwrap();
+    }
+    db.execute(
+        "INSERT INTO main_inputs VALUES(?1,'waiting')",
+        [ids[0].to_string()],
+    )
+    .unwrap();
+    let record = json!({"id":run,"session_id":main,"acp_session_id":agent,"input_message_id":ids[2],
+        "request_key":"old:call","state":"completed","summary":"done","created_at_ms":1,"updated_at_ms":1});
+    db.execute(
+        "INSERT INTO runs VALUES(?1,?2,0,?3)",
+        params![run.to_string(), main, record.to_string()],
+    )
+    .unwrap();
+
+    db.execute(
+        "INSERT INTO acp_sessions VALUES(?1,?2,0,?3)",
+        params![
+            agent.to_string(),
+            main,
+            json!({"workspace":dir.path(),"agent_id":"worker","remote_session_id":"expired"})
+                .to_string()
+        ],
+    )
+    .unwrap();
+    ConfigStore::open(&path, None).unwrap();
+    ConfigStore::open(&path, None).unwrap();
+    let journal = JournalStore::new(&path, 1024 * 1024);
+    let history = journal.context().unwrap();
+    assert_eq!(
+        history.messages.iter().map(|m| m.id).collect::<Vec<_>>(),
+        ids[..2]
+    );
+    assert_eq!(
+        history
+            .messages
+            .iter()
+            .map(|m| m.sequence)
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
+    assert!(history.messages.iter().all(|m| m.tags.contains("Furica")));
+    assert!(history.runs.is_empty());
+    for (id, state) in [(ids[0], "waiting"), (ids[1], "consumed")] {
+        assert_eq!(
+            db.query_row(
+                "SELECT state FROM main_inputs WHERE message_id=?1",
+                [id.to_string()],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            state
+        );
+    }
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name IN ('sessions','acp_sessions')",
+            [],
+            |r| r.get::<_, u32>(0)
+        )
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM pragma_table_info('task_runs') WHERE name='session_id'",
+            [],
+            |r| r.get::<_, u32>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn v8_clears_agent_history_and_receipts_once_while_preserving_main_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v8.sqlite");
+    ConfigStore::open(&path, Some(&config(dir.path()))).unwrap();
+    let journal = JournalStore::new(&path, 1024 * 1024);
+    journal.initialize_routing().unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let input = test_message(1);
+    db.execute(
+        "INSERT INTO messages VALUES(?1,1,?2)",
+        [input.id.to_string(), serde_json::to_string(&input).unwrap()],
+    )
+    .unwrap();
+    db.execute_batch(r#"PRAGMA user_version=8;
+        CREATE TABLE questions(id TEXT PRIMARY KEY, document TEXT);
+        INSERT INTO questions VALUES('q','{"kind":"private"}');
+        INSERT INTO runs VALUES('r','{"summary":"private"}');
+        INSERT INTO messages VALUES('agent',2,'{"run_id":"r"}');
+        INSERT INTO tool_calls VALUES('tool','{"run_id":"r"}');
+        INSERT INTO tool_calls VALUES('query','{"name":"get_execution_status","output":"private"}');
+        INSERT INTO messages VALUES('result',3,'{"content":{"ToolResult":"query"}}');
+        INSERT INTO messages VALUES('call',4,'{"content":{"Model":{"Assistant":{"content":[{"ToolCall":{"name":"prepare_run"}}]}}}}');
+        INSERT INTO task_records VALUES('agent-task',1,'{"Assistant":{"content":[{"ToolCall":{"name":"prepare_run"}}]}}');
+        INSERT INTO task_records VALUES('agent-task',2,'{"ToolResult":{"result":"private"}}');
+        INSERT INTO task_records VALUES('main-task',1,'{"User":"preserved"}');
+        INSERT INTO received_messages VALUES('s',1,'private');"#).unwrap();
+    ConfigStore::open(&path, None).unwrap();
+    let data = journal.context().unwrap();
+    assert!(data.runs.is_empty() && data.tool_calls.is_empty());
+    assert_eq!(data.messages.len(), 1);
+    assert_eq!(data.messages[0].id, input.id);
+    assert_eq!(
+        db.query_row(
+            "SELECT group_concat(task_id) FROM task_records",
+            [],
+            |row| row.get::<_, String>(0)
+        )
+        .unwrap(),
+        "main-task"
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM received_messages", [], |row| row
+            .get::<_, u32>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name='questions'",
+            [],
+            |row| row.get::<_, u32>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn only_committed_main_decisions_are_enqueued_and_replay_cannot_change_them() {
+    use furica_executor::conversation::{JournalEvent, MessageCategory, MessageRoute};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal.sqlite");
+    ConfigStore::open(&path, Some(&config(dir.path()))).unwrap();
+    let store = JournalStore::new(&path, 1024 * 1024);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let stream = uuid::Uuid::new_v4();
+    let mut events = Vec::new();
+    for (i, route) in [
+        None,
+        Some(MessageRoute::Ignore),
+        Some(MessageRoute::Output),
+        Some(MessageRoute::Main),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut m = test_message(i as u64 + 1);
+        m.category = MessageCategory::Event;
+        m.tags.insert("work".into());
+        m.route = route;
+        events.push(JournalEvent::MessageRecorded(m));
+    }
+    db.execute_batch("CREATE TRIGGER deny_queue BEFORE INSERT ON main_inputs BEGIN SELECT RAISE(ABORT,'injected'); END;").unwrap();
+    assert!(store.receive(stream, 1, &events).is_err());
+    assert!(store.context().unwrap().messages.is_empty());
+    db.execute_batch("DROP TRIGGER deny_queue").unwrap();
+    store.receive(stream, 1, &events).unwrap();
+    let records = store.context().unwrap().messages;
+    let queued = || {
+        db.query_row(
+            "SELECT count(*),message_id,state FROM main_inputs",
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, u32>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .unwrap()
+    };
+    assert_eq!(queued(), (1, records[3].id.to_string(), "waiting".into()));
+    db.execute_batch("UPDATE main_inputs SET state='consumed'")
+        .unwrap();
+    store.receive(stream, 1, &events).unwrap();
+    store.receive(stream, 2, &events).unwrap();
+    let mut conflict = records[1].clone();
+    conflict.route = Some(MessageRoute::Main);
+    assert!(
+        store
+            .receive(stream, 3, &[JournalEvent::MessageRecorded(conflict)])
+            .is_err()
+    );
+    assert_eq!(queued(), (1, records[3].id.to_string(), "consumed".into()));
+    assert_eq!(
+        store.context().unwrap().messages[1].route,
+        Some(MessageRoute::Ignore)
+    );
 }

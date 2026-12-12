@@ -1,7 +1,7 @@
 use crate::{Error, Result};
 use rusqlite::Connection;
 
-pub(super) const VERSION: u32 = 7;
+pub(super) const VERSION: u32 = 9;
 
 pub(super) fn migrate_v5(db: &Connection) -> Result<()> {
     db.execute_batch(
@@ -24,7 +24,7 @@ pub(super) fn create_tables(db: &Connection) -> Result<()> {
             max_output_tokens INTEGER NOT NULL DEFAULT 4096,
             max_utterance_ms INTEGER NOT NULL DEFAULT 30000,
             max_generated_audio_ms INTEGER NOT NULL DEFAULT 60000,
-            max_acp_sessions INTEGER NOT NULL DEFAULT 4,
+            max_agent_connections INTEGER NOT NULL DEFAULT 4,
             max_runs INTEGER NOT NULL DEFAULT 32,
             question_timeout_ms INTEGER NOT NULL DEFAULT 300000,
             heartbeat_timeout_ms INTEGER NOT NULL DEFAULT 15000,

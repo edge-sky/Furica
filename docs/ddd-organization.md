@@ -1,21 +1,22 @@
 # DDD 模块组织
 
-当前 Executor 执行边界为 `tasks`，Orchestrator 负责业务 Session 归属和上下文。
-Session 是内部长期记录单元，AcpSession 是 Agent 的独立上下文；客户端不选择或创建 Session。
+Executor 执行任务并维护主对话记录。Orchestrator 按自动话题标签从全局消息序列组装上下文。ACP 运行使用独立的运行 ID，每次执行一个提示。
 
 ```text
 furica-executor/src/
   tasks/
     domain.rs              任务状态与快照
-    ports.rs               Generate / Transcribe / Synthesize、回调与工具能力
+    ports.rs               Generate / Transcribe / Synthesize / Acp 与回调
     application/           并发调度、完整请求循环、控制与保存确认
-  sessions/
-    domain/                Session、Message、ACP 执行与问题记录
-    application/           Orchestrator 持有的记录状态、ACP 生命周期和确认后调度
+  conversation/
+    domain/                Message、Run、ToolCall 和 Question
+    application/           记录状态、ACP 生命周期与保存确认
     ports.rs               Executor、ExecutionInput、ExecutionEvent
   stt/、text_model/、tts/   供应商无关的能力契约和调用校验
 furica-orchestrator/src/
-  facade/application/routing/  Router、上下文组织、任务关联、工具与音频输入
+  facade/application/         嵌入式接口和查询投影
+  router/domain.rs            事件、任务用途、分发决定和公开结果
+  router/application/         事件处理、任务调度、工具、问答与音频输入
   prompts/ports.rs            PromptStrategy 提示词构造接口
   prompts/application.rs      TemplateStrategy、模板选择、变量替换与字节限制
   infrastructure/prompts.rs   系统与 Router 提示词 TOML 读取
@@ -25,9 +26,7 @@ furica-orchestrator/src/
   voice/domain.rs             语音转写清理与无效文字剪枝，不改写键盘输入或供应商原始转写
 ```
 
-Executor 没有数据库、迁移或存储端口。Orchestrator 组织 Session 上下文并通过能力端口向任务提供工具，
-任务调度器不依赖 SessionManager。记录事务提交后，Orchestrator 才确认序号并允许 Prepared ACP 工作启动。
-旧的 `orchestration` 语音运行时、Session 输入和 backend 组合包装均已删除。
+Router 在任务执行时组装上下文。Executor 通过回调提交工具请求，收到记录确认后继续执行。[ACP 任务](../furica-executor/src/tasks/application/acp.rs) 在运行记录提交后调用 Agent。
 
 本地能力位于 `furica-local`（原 `furica-vad`）：`vad/domain/` 保存边界触发规则，
 `vad/infrastructure/` 保存 Silero ONNX 推理；`asr/infrastructure/` 保存 SenseVoiceSmall
@@ -35,7 +34,7 @@ Executor 没有数据库、迁移或存储端口。Orchestrator 组织 Session �
 `Stt`、`Utterance` 和错误类型，Executor 不反向依赖本地实现。ASR 不新增领域模型，
 不接管会话、VAD 分段或云端供应商实现。麦克风组合流程仅在示例中组织。
 
-公开 API 与迁移说明见 [Session 数据流](session-data-flow.md) 和
+公开 API 与迁移说明见 [主对话数据流](session-data-flow.md) 和
 [Executor README](../furica-executor/README.md)。
 
 ## furica-adapters 的边界与组织

@@ -1,8 +1,8 @@
 mod support;
-use furica_executor::{sessions::MessageCategory, text_model::ModelMessage};
+use furica_executor::{conversation::MessageCategory, text_model::ModelMessage};
 use furica_orchestrator::{
     Components, Orchestrator,
-    infrastructure::sqlite::{ConfigStore, SessionStore},
+    infrastructure::sqlite::{ConfigStore, JournalStore},
 };
 use std::sync::Arc;
 use support::*;
@@ -30,9 +30,9 @@ async fn result_inherits_input_tags_and_receives_secondary_tags() {
     let dir = tempfile::tempdir().unwrap();
     let model = Arc::new(Model::default());
     model.script.lock().unwrap().extend([
-        answer(r#"{"tags":["sql","memory","sql"]}"#),
+        answer(r#"{"tags":["sql","memory","sql"],"action":"ignore"}"#),
         answer("reply"),
-        answer(r#"{"tags":["index"]}"#),
+        answer(r#"{"tags":["index"],"action":"main"}"#),
     ]);
     let host = orchestrator(dir.path(), model.clone()).await;
     host.input("first".into()).await.unwrap();
@@ -51,6 +51,11 @@ async fn result_inherits_input_tags_and_receives_secondary_tags() {
                     .iter()
                     .find(|m| m.category == MessageCategory::UserInput)
                     .unwrap();
+                assert_eq!(
+                    input.route,
+                    Some(furica_executor::conversation::MessageRoute::Main)
+                );
+                assert!(result.route.is_none());
                 assert_eq!(input.tags.len(), 2);
                 assert!(!input.tags.contains("index"));
                 break;
@@ -61,12 +66,31 @@ async fn result_inherits_input_tags_and_receives_secondary_tags() {
     .await
     .unwrap();
     assert_eq!(model.calls.lock().unwrap().len(), 3);
+    let tasks = host.task_page(0, 10).await.unwrap();
+    assert_eq!(
+        tasks
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["purpose"] == "route")
+            .count(),
+        2
+    );
+    assert_eq!(
+        tasks
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["purpose"] == "reply")
+            .count(),
+        1
+    );
     host.shutdown().await.unwrap();
 }
 
 #[tokio::test]
 async fn audio_is_recognized_as_a_executor_task_and_capture_continues_during_playback() {
-    use furica_executor::{sessions::MessageSource, tasks::TaskState};
+    use furica_executor::{conversation::MessageSource, tasks::TaskState};
     use std::time::Duration;
     let dir = tempfile::tempdir().unwrap();
     let mut config = config(dir.path());
@@ -104,7 +128,7 @@ async fn audio_is_recognized_as_a_executor_task_and_capture_continues_during_pla
     let capture = Arc::new(Capture(std::sync::Mutex::new(Vec::new())));
     let model = Arc::new(Model::default());
     model.script.lock().unwrap().extend([
-        answer(r#"{"tags":["voice"]}"#),
+        answer(r#"{"tags":["voice"],"action":"ignore"}"#),
         tool(
             "speak",
             "speech-call",
@@ -185,28 +209,27 @@ async fn audio_is_recognized_as_a_executor_task_and_capture_continues_during_pla
         .unwrap();
     until(|| orchestrator.task(task).unwrap().state == TaskState::Completed).await;
     orchestrator.flush().await.unwrap();
-    let store = SessionStore::new(dir.path().join("configuration.sqlite3"), 64 * 1024 * 1024);
-    let session = store.session_ids().unwrap()[0];
+    let store = JournalStore::new(dir.path().join("configuration.sqlite3"), 64 * 1024 * 1024);
     assert!(
         store
-            .context(session)
+            .context()
             .unwrap()
             .messages
             .iter()
             .any(|m| matches!(m.source, MessageSource::UserVoice { .. }))
     );
-    assert!(store.context(session).unwrap().messages.iter().any(|m| {
-        matches!(&m.content, furica_executor::sessions::MessageContent::Model(ModelMessage::User(text)) if text == "recognized speech")
+    assert!(store.context().unwrap().messages.iter().any(|m| {
+        matches!(&m.content, furica_executor::conversation::MessageContent::Model(ModelMessage::User(text)) if text == "recognized speech")
     }));
     assert_eq!(
         store
-            .context(session)
+            .context()
             .unwrap()
             .messages
             .iter()
             .filter(|m| matches!(
                 &m.content,
-                furica_executor::sessions::MessageContent::Model(ModelMessage::User(_))
+                furica_executor::conversation::MessageContent::Model(ModelMessage::User(_))
             ))
             .count(),
         1

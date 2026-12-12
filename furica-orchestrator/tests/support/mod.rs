@@ -2,8 +2,9 @@
 use async_trait::async_trait;
 use furica_executor::{
     Result,
-    sessions::{
-        AcpSession, ExecutionEvent, ExecutionInput, Executor, RunOutcome, RunState, SessionData,
+    conversation::{
+        AgentInvocation, ExecutionEvent, ExecutionInput, Executor, JournalData, RunOutcome,
+        RunState,
     },
     stt::{Stt, Utterance},
     text_model::{FinishReason, ModelEvent, ModelRequest, ModelStream, TextModel},
@@ -66,7 +67,11 @@ impl TextModel for Model {
             .unwrap_or("");
         let events = if instruction.starts_with("Assign topic tags") && !next_text.starts_with("{")
         {
-            answer(r#"{"tags":["fixture"]}"#)
+            if instruction.contains("one action") {
+                answer(r#"{"tags":["fixture"],"action":"ignore"}"#)
+            } else {
+                answer(r#"{"tags":["fixture"]}"#)
+            }
         } else {
             script.pop_front().unwrap_or_else(|| answer("done"))
         };
@@ -141,33 +146,44 @@ impl Executor for Execution {
     fn agent_id(&self) -> &str {
         "test-agent"
     }
-    async fn run_session(
+    async fn load_history(
         &self,
-        session: AcpSession,
+        agent_id: &str,
+        _: &std::path::Path,
+        session_id: &str,
+    ) -> Result<Vec<serde_json::Value>> {
+        assert_eq!(agent_id, "test-agent");
+        Ok(vec![
+            json!({"sessionId":session_id,"text":"only from history"}),
+        ])
+    }
+    async fn execute_run(
+        &self,
+        session: AgentInvocation,
         mut input: mpsc::UnboundedReceiver<ExecutionInput>,
         events: mpsc::Sender<ExecutionEvent>,
         cancel: CancellationToken,
     ) -> Result<()> {
         self.opened.fetch_add(1, Ordering::AcqRel);
-        let saved: SessionData = furica_orchestrator::infrastructure::sqlite::SessionStore::new(
+        let saved: JournalData = furica_orchestrator::infrastructure::sqlite::JournalStore::new(
             &self.path,
             64 * 1024 * 1024,
         )
-        .context(session.session_id)
+        .context()
         .unwrap();
         self.saved_prepared.store(
             // Queued can already be committed by the delivery worker before this future is polled.
             saved.runs.iter().any(|run| {
-                run.acp_session_id == session.id
+                run.id == session.id
                     && matches!(run.state, RunState::Prepared | RunState::Queued)
-                    && saved.messages.iter().any(|m| m.id == run.input_message_id)
+                    && run.session_id.is_none()
             }),
             Ordering::Release,
         );
         events
             .send(ExecutionEvent::Opened {
+                session_id: format!("remote-{}", session.id),
                 agent_id: session.agent_id.clone(),
-                remote_session_id: "remote-test".into(),
             })
             .await
             .map_err(|_| furica_executor::Error::Closed)?;
@@ -177,9 +193,9 @@ impl Executor for Execution {
                 Some(ExecutionInput::Prompt { run_id, .. }) => {
                     self.prompts.fetch_add(1, Ordering::AcqRel);
                     if self.ask.load(Ordering::Acquire) {
-                        events.send(ExecutionEvent::QuestionAsked {question:furica_executor::sessions::QuestionDraft {
+                        events.send(ExecutionEvent::QuestionAsked {question:furica_executor::conversation::QuestionDraft {
                             id:Uuid::new_v4(),run_id,source_tool_call_id:None,
-                            kind:furica_executor::sessions::QuestionKind::Elicitation {message:"confirm task".into(),schema:json!({"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]})}
+                            kind:furica_executor::conversation::QuestionKind::Elicitation {message:"confirm task".into(),schema:json!({"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]})}
                         }}).await.map_err(|_|furica_executor::Error::Closed)?;
                     }
                     while self.hold.load(Ordering::Acquire) {
@@ -227,8 +243,8 @@ impl Tts for Speech {
 pub async fn model_orchestrator(
     dir: &Path,
     mut config: OrchestratorConfig,
-    model: Arc<Model>,
-    executor: Arc<Execution>,
+    model: Arc<dyn TextModel>,
+    executor: Arc<dyn Executor>,
     voice: bool,
 ) -> Arc<Orchestrator> {
     if voice {
@@ -249,11 +265,11 @@ pub async fn model_orchestrator(
             Some(model),
             voice.then(|| Arc::new(Speech) as Arc<dyn Stt>),
             voice.then(|| Arc::new(Speech) as Arc<dyn Tts>),
-            vec![furica_executor::sessions::AgentBinding {
+            vec![furica_executor::conversation::AgentBinding {
                 id: "test-agent".into(),
                 description: "Test agent".into(),
                 executor,
-                workspaces: vec![furica_executor::sessions::WorkspaceOption {
+                workspaces: vec![furica_executor::conversation::WorkspaceOption {
                     id: "default".into(),
                     description: "Test workspace".into(),
                     path: dir.into(),
@@ -274,15 +290,6 @@ pub async fn until(mut check: impl FnMut() -> bool) {
     })
     .await
     .expect("condition did not become true");
-}
-
-pub fn seed_session(dir: &Path) -> furica_executor::sessions::Session {
-    furica_orchestrator::infrastructure::sqlite::SessionStore::new(
-        dir.join("configuration.sqlite3"),
-        64 * 1024 * 1024,
-    )
-    .create_session()
-    .unwrap()
 }
 
 // Protocol fixtures reply to routing/maintenance requests without consuming business scripts.

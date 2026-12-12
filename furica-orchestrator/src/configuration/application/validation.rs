@@ -83,7 +83,7 @@ pub(super) fn validate(config: &OrchestratorConfig) -> Result<()> {
         }
     }
     if config.acp.is_some() {
-        runtime::validate_session_limits(&config.session_limits())?;
+        runtime::validate_agent_limits(&config.agent_limits())?;
     }
     config.models.validate()?;
     let inference = config.models.enabled()

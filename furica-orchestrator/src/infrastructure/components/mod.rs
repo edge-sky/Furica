@@ -8,7 +8,7 @@ use crate::{
     Error, Result,
     configuration::application::{ModelReference, OrchestratorConfig},
 };
-use furica_executor::{sessions::AgentBinding, stt::Stt, text_model::TextModel, tts::Tts};
+use furica_executor::{conversation::AgentBinding, stt::Stt, text_model::TextModel, tts::Tts};
 use std::{
     collections::HashMap,
     sync::{Arc, RwLock},
@@ -114,7 +114,7 @@ impl Components {
         self.config.validate()?;
         crate::configuration::application::runtime::validate_agents(
             &self.agents,
-            &self.config.session_limits(),
+            &self.config.agent_limits(),
         )
     }
 

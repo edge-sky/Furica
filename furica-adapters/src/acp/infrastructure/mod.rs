@@ -5,8 +5,6 @@
 use super::config::AcpConfig;
 mod connection;
 mod session;
-mod updates;
-use updates::{normalize_tool, normalize_update};
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -38,8 +36,8 @@ use uuid::Uuid;
 
 use furica_executor::{
     Error, Result,
-    sessions::{
-        AcpSession, Answer, ExecutionEvent, ExecutionInput, Executor, PermissionOption,
+    conversation::{
+        AgentInvocation, Answer, ExecutionEvent, ExecutionInput, Executor, PermissionOption,
         PermissionOptionKind, QuestionDraft, QuestionKind, QuestionState, RunOutcome, RunState,
     },
 };
@@ -129,7 +127,6 @@ enum PromptEnd {
 }
 
 enum NextAction {
-    Continue,
     Close,
     Fail(String),
 }

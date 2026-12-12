@@ -104,7 +104,8 @@ pub struct RuntimeLimits {
     pub max_output_tokens: u32,
     pub max_utterance_ms: u64,
     pub max_generated_audio_ms: u64,
-    pub max_acp_sessions: usize,
+    #[serde(alias = "max_acp_sessions")]
+    pub max_agent_connections: usize,
     pub max_runs: usize,
     pub question_timeout_ms: u64,
     pub heartbeat_timeout_ms: u64,
@@ -123,7 +124,7 @@ impl Default for RuntimeLimits {
             max_output_tokens: 4096,
             max_utterance_ms: 30_000,
             max_generated_audio_ms: 60_000,
-            max_acp_sessions: 4,
+            max_agent_connections: 4,
             max_runs: 32,
             question_timeout_ms: 300_000,
             heartbeat_timeout_ms: 15_000,
@@ -192,9 +193,9 @@ impl OrchestratorConfig {
     pub fn validate(&self) -> Result<()> {
         validation::validate(self)
     }
-    pub fn session_limits(&self) -> furica_executor::sessions::SessionLimits {
-        furica_executor::sessions::SessionLimits {
-            max_acp_sessions: self.limits.max_acp_sessions,
+    pub fn agent_limits(&self) -> furica_executor::conversation::AgentLimits {
+        furica_executor::conversation::AgentLimits {
+            max_agent_connections: self.limits.max_agent_connections,
             max_runs: self.limits.max_runs,
             question_timeout: Duration::from_millis(self.limits.question_timeout_ms),
         }

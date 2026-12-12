@@ -51,9 +51,7 @@ impl ShellState {
         let cancel = stop.clone();
         let task = tokio::spawn(async move {
             let input = capture(&orchestrator, &audio, id, &token);
-            let audio_channel =
-                |chunks| play_audio(chunks, playback, &audio, &orchestrator, id, &token);
-            let output = furica_orchestrator::router::deliver(audio_channel, chunks);
+            let output = play_audio(chunks, playback, &audio, &orchestrator, id, &token);
             let heartbeat = async {
                 let mut tick = tokio::time::interval(Duration::from_secs(5));
                 loop {

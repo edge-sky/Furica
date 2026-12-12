@@ -1,17 +1,14 @@
-//! Global message memory. Row IDs preserve admission order across legacy owners.
-use super::{SessionStore, connection};
+//! Global message memory. The journal sequence preserves global admission order.
+use super::{JournalStore, connection};
 use crate::{Error, Result};
 use furica_executor::{
-    sessions::{Message, MessageContent, Session},
+    conversation::{Message, MessageContent},
     text_model::{AssistantMessage, ModelContent, ModelMessage, message_size},
 };
 use rusqlite::{OptionalExtension, params};
 use serde_json::json;
 use std::collections::{BTreeSet, HashSet};
 use uuid::Uuid;
-
-/// Stable storage scope for the main journal and its ACP capabilities.
-pub(crate) const MAIN: Uuid = Uuid::from_u128(0x667572696361_4000_8000_000000000001);
 
 fn read(db: &rusqlite::Connection, id: Uuid) -> Result<Message> {
     let document: String = db
@@ -37,17 +34,7 @@ fn content(message: &Message) -> Result<ModelMessage> {
     }
 }
 
-impl SessionStore {
-    pub(crate) fn ensure_main(&self) -> Result<()> {
-        let db = connection(&self.path, false)?;
-        let mut main = Session::new();
-        main.id = MAIN;
-        main.name = "main".into();
-        db.execute("INSERT OR IGNORE INTO sessions(id, session_id, sequence, document) VALUES (?1,?1,0,?2)",
-            params![MAIN.to_string(), serde_json::to_string(&main).map_err(|_| Error::storage())?]).map_err(|_| Error::storage())?;
-        Ok(())
-    }
-
+impl JournalStore {
     pub(crate) fn tags(&self, id: Uuid) -> Result<BTreeSet<String>> {
         Ok(read(&connection(&self.path, false)?, id)?.tags)
     }
@@ -135,28 +122,29 @@ impl SessionStore {
         };
         let tags = serde_json::to_string(&message.tags).map_err(|_| Error::storage())?;
         let sql = if classify {
-            "SELECT m.document,m.rowid FROM messages m WHERE m.rowid < (SELECT rowid FROM messages WHERE id=?1)
-             AND json_extract(m.document,'$.state')='Complete' AND json_extract(m.document,'$.acp_session_id') IS NULL
-             AND (json_extract(m.document,'$.category') IN ('user_input','event','execution_result') OR
-             (m.session_id != ?2 AND json_extract(m.document,'$.role') IN ('User','Assistant')))
+            "SELECT m.document,m.sequence FROM messages m WHERE m.sequence < (SELECT sequence FROM messages WHERE id=?1)
+             AND json_type(m.document,'$.content.Model.ExecutionContext.acp_question') IS NULL
+             AND json_extract(m.document,'$.state')='Complete'
+             AND json_extract(m.document,'$.category') IN ('user_input','event','execution_result')
              AND NOT EXISTS (SELECT 1 FROM json_each(m.document,'$.content.Model.Assistant.content') p WHERE json_type(p.value,'$.ToolCall') IS NOT NULL)
-             ORDER BY m.rowid DESC LIMIT 10"
+             ORDER BY m.sequence DESC LIMIT 10"
         } else {
-            "SELECT m.document,m.rowid FROM messages m LEFT JOIN main_inputs i ON i.message_id=m.id
+            "SELECT m.document,m.sequence FROM messages m LEFT JOIN main_inputs i ON i.message_id=m.id
              WHERE m.id!=?1 AND json_extract(m.document,'$.state')='Complete' AND
-             (json_extract(m.document,'$.category')='execution_result' OR i.state='consumed')
+             json_type(m.document,'$.content.Model.ExecutionContext.acp_question') IS NULL AND
+             (json_extract(m.document,'$.category')='execution_result' OR i.state='consumed' OR json_extract(m.document,'$.route')='output')
              AND EXISTS (SELECT 1 FROM json_each(m.document,'$.tags') t JOIN json_each(?2) q ON t.value=q.value)
-             ORDER BY (SELECT count(*) FROM json_each(m.document,'$.tags') t JOIN json_each(?2) q ON t.value=q.value) DESC, m.rowid DESC"
+             ORDER BY (SELECT count(*) FROM json_each(m.document,'$.tags') t JOIN json_each(?2) q ON t.value=q.value) DESC, m.sequence DESC"
         };
         let mut selected = Vec::new();
         {
             let mut stmt = tx.prepare(sql).map_err(|_| Error::storage())?;
-            let mut rows = stmt
-                .query(params![
-                    target.to_string(),
-                    if classify { MAIN.to_string() } else { tags }
-                ])
-                .map_err(|_| Error::storage())?;
+            let mut rows = if classify {
+                stmt.query([target.to_string()])
+            } else {
+                stmt.query(params![target.to_string(), tags])
+            }
+            .map_err(|_| Error::storage())?;
             let max_history = if classify { 10 } else { limit }.min(limit.saturating_sub(1));
             while selected.len() < max_history {
                 let Some(row) = rows.next().map_err(|_| Error::storage())? else {

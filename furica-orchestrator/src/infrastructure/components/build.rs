@@ -136,11 +136,11 @@ pub async fn assemble(config: &OrchestratorConfig, instructions: String) -> Resu
             )
             .map_err(|error| Error::from(error).with_field("acp"))?,
         );
-        agents.push(furica_executor::sessions::AgentBinding {
+        agents.push(furica_executor::conversation::AgentBinding {
             id: c.agent_id.clone(),
             description: "Configured coding agent".into(),
             executor,
-            workspaces: vec![furica_executor::sessions::WorkspaceOption {
+            workspaces: vec![furica_executor::conversation::WorkspaceOption {
                 id: "default".into(),
                 description: "Configured agent workspace".into(),
                 path: config.workspace.clone(),

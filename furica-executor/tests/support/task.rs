@@ -1,7 +1,7 @@
 use furica_executor::{
     Error, Result,
-    sessions::{
-        AcpSession, Answer, ExecutionEvent, ExecutionInput, Executor, PermissionOption,
+    conversation::{
+        AgentInvocation, Answer, ExecutionEvent, ExecutionInput, Executor, PermissionOption,
         PermissionOptionKind, QuestionDraft, QuestionKind, RunOutcome, RunState,
     },
 };
@@ -44,17 +44,17 @@ impl Executor for FakeExecutor {
     fn agent_id(&self) -> &str {
         "fake-agent"
     }
-    async fn run_session(
+    async fn execute_run(
         &self,
-        session: AcpSession,
+        session: AgentInvocation,
         mut inputs: mpsc::UnboundedReceiver<ExecutionInput>,
         events: mpsc::Sender<ExecutionEvent>,
         cancel: CancellationToken,
     ) -> Result<()> {
         events
             .send(ExecutionEvent::Opened {
+                session_id: format!("remote-{}", session.id),
                 agent_id: session.agent_id.clone(),
-                remote_session_id: format!("remote-{}", session.id),
             })
             .await
             .map_err(|_| Error::Closed)?;

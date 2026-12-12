@@ -3,9 +3,9 @@
 #![doc = include_str!("../README.md")]
 
 pub mod audio;
+pub mod conversation;
 pub mod error;
 pub mod playback;
-pub mod sessions;
 pub mod stt;
 pub mod tasks;
 pub mod text_model;

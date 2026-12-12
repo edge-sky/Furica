@@ -3,9 +3,9 @@
 Furica 桌面应用的内嵌业务编排层。组织上下文并通过 Executor 调度推理、识别和语音合成任务，
 由外壳负责音频设备、权限、AEC、重采样和播放。源码仅依赖既有模块的公开接口。
 
-文字和语音转写进入统一的消息入口。Orchestrator 持有一个 main 和以消息 ID 排序的 SQLite 等待队列。标签判别、ReAct、识别和合成都通过 Executor 调度。任务查询、取消和执行记录见 [Orchestrator / Executor 任务边界](../docs/orchestrator-executor-task-refactor.md)。
+[Router](../docs/router-event-driven-proposal.md) 接收用户输入与执行器响应，向 Shell 输出或向 Executor 派发任务。文字和有效语音转写固定进入 Main。子任务、ACP 运行及模型发起的查询结果按 `main`、`output` 或 `ignore` 分流。
 
-`health()` 的 `primary_task_id` 暴露运行中的 main。主任务可以通过 `create_subtask(prompt)` 派发后台任务。子任务继承父任务实际使用的上下文及 ACP 工具，使用 `reply` 模型。完成事件作为结构化消息进入标签判别和 main 调度。
+`health()` 的 `primary_task_id` 标识当前 Main。主任务通过 `create_subtask(prompt)` 创建后台任务。子任务继承完整上下文及 ACP 工具，使用 `reply` 模型。所有工具只返回受理凭据或拒绝原因。
 
 `interrupt()` 与 VAD 起声只打断当前回答的文本和音频输出，保留主任务执行。
 音频队列由 Orchestrator 持有并先清空，再通知 Shell 清设备缓冲、丢弃旧代次输出。
@@ -35,7 +35,7 @@ Rust 调用方使用 `bootstrap::start_embedded(data_dir, initial)` 获得 `Arc<
 `initial` 只在首次初始化时传入 JSON 文件路径，后续启动从 SQLite 读取配置。
 旧版初始化 JSON 需移除顶层 `http` 字段。供应商和云端 STT/TTS 的 `api_key` 直接填写并保存，不读取环境变量。
 Orchestrator 为数据目录设置 Unix 0700 权限。
-`configuration.sqlite3` 同时保存配置与会话记录，不能作为网站静态目录公开。
+`configuration.sqlite3` 同时保存配置与主对话记录，不能作为网站静态目录公开。
 进程通过 `.host.lock.sqlite3` 的排他锁独占数据目录，第二个进程在访问数据库前被拒绝，进程退出自动释放。
 内嵌调用方退出时调用 `shutdown()`，停止接入并释放语音，等待 Executor 和 ACP 清理，再提交剩余消息。
 
@@ -65,8 +65,8 @@ Orchestrator 保持未就绪，不发布候选实例；排除故障后再次保�
 
 配置表使用 STRICT 类型约束；默认值与现有配置类型一致，省略可选模块时不保存对应行。
 读取在同一事务快照中组装并校验配置，不改写数据库；整份保存采用事务替换，切换协议或关闭模块不会遗留旧字段。
-数据库版本为 7。版本 6 的单 Agent 及其参数会迁移到默认位置。首次打开版本 4 时，将键值配置事务迁移为结构化表。打开版本 5 时，事务移除监听和令牌列以及 Origin 表。
-迁移保留会话与任务表，失败时回滚表结构、数据和版本。
+数据库版本为 8。版本 6 的单 Agent 及其参数会迁移到默认位置。首次打开版本 4 时，将键值配置事务迁移为结构化表。打开版本 5 时，事务移除监听和令牌列以及 Origin 表。
+v9 清理旧 Agent 记录，保留主对话与配置。每次 Agent 调用记录实际 Agent、工作区、`sessionId`、任务标签与状态，详情通过 ACP 按需读取。迁移失败时回滚整个事务。
 版本 4 的模型目录直接迁移。旧单模型配置按原端点、模型名和凭证转换为默认供应商及模型。
 直接修改数据库只改变保存配置，不会立即更新运行实例；显式 reload 才应用。
 工作区、模型、STT/TTS、ACP、提示词以及相关运行限制支持整体重建。更换工作区时先检查新目录，应用时结束旧任务和语音通道，后续任务使用新目录。
@@ -120,15 +120,18 @@ let strategy = TemplateStrategy::new("补充上下文：{{context}}");
 let prompt = strategy.build(&[("context", "调用方准备的信息")], 4096)?;
 ```
 
-输入和执行结果各提交一次 `tag` 任务，使用 `route` 用途选择模型。数据目录的 `router-prompts.toml` 可通过 `tag` 字符串覆盖内置提示词，支持 `language`、`timezone`、`workspace` 变量。标签任务读取目标消息及其之前最近 10 条完整输入、事件或回复，仅给目标生成标签。标签返回格式为 `{"tags":["主题"]}`。
+Route 使用 `route` 模型，读取目标及其之前最多十条完整消息。`router-prompts.toml` 支持两种模板，均可使用 `language`、`timezone`、`workspace` 变量。
+
+- `tag` 用于用户输入与 Main 回复，返回 `{"tags":["主题"]}`。
+- `route` 用于后台结果，返回 `{"tags":["主题"],"action":"main"}`。
 
 ## 内嵌调用
 
 Shell 使用 `input(text)`、`open_voice_input(owner)` 和任务控制接口，通过 `subscribe()` 接收事件。
-用户输入和结构化事件共用全局消息历史。SQLite 保存类别和去重标签，以及等待 main 的消息 ID。与正在运行的 main 起始标签集合完全相同的输入进入 steering，其余输入按到达顺序调度。Executor 开始任务和消费 steering 时，按共同标签数量和新近程度查询已处理记忆，按时间顺序交给模型。最终结果继承输入标签，二次判别只追加标签。
+用户输入和结构化事件共用全局消息历史。SQLite 在同一事务保存标签、分发决定及进入 Main 的消息 ID。与正在运行的 main 起始标签集合完全相同的输入进入 steering，其余输入按到达顺序调度。Executor 开始任务和消费 steering 时，按共同标签数量和新近程度查询已处理记忆，按时间顺序交给模型。最终结果继承输入标签，二次判别只追加标签。
 
 语音流由 Orchestrator 接收和分段，每段通过 Executor STT 任务识别；识别结果经保守清理后进入同一个输入流程。
-`voice/domain.rs` 清理有明确分隔的“呃、额、嗯”等犹豫声，清理后为空或仅标点则不路由、不创建业务会话。
+`voice/domain.rs` 清理有明确分隔的“呃、额、嗯”等犹豫声，清理后为空或仅标点则直接丢弃。
 独立确认“嗯”、短指令“好／不／停”、有歧义的“那个／就是／然后”和引号内原文保留。
 此规则只作用于语音识别入口，任务记录保留原始转写，键盘输入不改写；没有凭空屏蔽“谢谢观看”等可能真实说出的句子。
 语音采集、识别、推理和播放独立运行。只有活动语音通道且具备 TTS 时才向业务任务提供 speak 工具。
@@ -145,7 +148,8 @@ Shell 使用 `input(text)`、`open_voice_input(owner)` 和任务控制接口，�
 分段缓存按确认时长保留音频，避免增加起声等待后丢失句首，或增加停顿等待后提前触发缓存上限。
 保存此配置沿用现有非文本配置更新流程，会关闭当前语音通道；重新开启后应用新参数。
 
-- `page()` 和 `session_status()` 提供分页历史与会话状态。
+- `page(tag, resource, offset, limit)` 分页读取全局历史。查询 messages 时可传入话题标签，精确匹配标签集合中的一项。
+- `pending_questions()` 返回需要用户答复的问题。`answer_question(run_id, question_id, answer)` 将答复交回原任务。
 - `task_page()` 和 `task()` 提供任务历史与状态。`cancel_task()` 与 `steer_task()` 定向控制任务，`forget_task()` 释放终态缓存。
 - `open_voice_input()` 返回通道标识、通道令牌与音频参数。`upload()` 接收按序编号的单声道 PCM16LE，`take_audio()` 交付播放数据，`playback()` 接收实际播放进度。
 - `heartbeat()` 续租语音通道，`close_voice()` 关闭通道并取消其识别与合成。心跳过期或上传重试耗尽也会释放通道。

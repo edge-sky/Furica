@@ -27,10 +27,10 @@ impl ShellState {
     }
 
     pub fn forward_events(self: &Arc<Self>, app: AppHandle) {
-        let window = |events| forward_to_window(app, events, self.events_stop.clone());
-        tauri::async_runtime::spawn(furica_orchestrator::router::deliver(
-            window,
+        tauri::async_runtime::spawn(forward_to_window(
+            app,
             self.orchestrator.subscribe(),
+            self.events_stop.clone(),
         ));
     }
 }

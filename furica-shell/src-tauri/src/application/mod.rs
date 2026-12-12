@@ -84,7 +84,7 @@ impl ShellState {
                 health["voice_input_paused"] = json!(crate::platform::MacAudio::capture_paused());
                 Ok(health)
             }
-            "sessions" | "messages" | "runs" | "questions" | "tool-calls" | "acp-sessions" => {
+            "messages" | "runs" | "tool-calls" => {
                 history::page(&self.orchestrator, operation, &args)
                     .await
                     .map_err(Value::String)

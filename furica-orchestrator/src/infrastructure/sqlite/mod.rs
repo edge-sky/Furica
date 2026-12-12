@@ -1,11 +1,11 @@
 //! SQLite persistence for orchestrator configuration and session messages.
 mod configuration;
+mod journal;
 mod memory;
-mod sessions;
-pub(crate) use memory::MAIN;
+mod migrate_journal;
 
 pub use configuration::ConfigStore;
-pub use sessions::SessionStore;
+pub use journal::JournalStore;
 
 use crate::{Error, Result};
 use rusqlite::{Connection, OpenFlags};
