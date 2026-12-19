@@ -1,6 +1,6 @@
 %% 范围：Orchestrator 的模块关系
 %% 上层：../overview.mmd
-%% 依据：furica-orchestrator/src/lib.rs; furica-orchestrator/src/bootstrap/mod.rs; furica-orchestrator/src/router/mod.rs; furica-orchestrator/src/facade/application/mod.rs
+%% 依据：furica-orchestrator/src/lib.rs; furica-orchestrator/src/bootstrap/mod.rs; furica-orchestrator/src/router/mod.rs; furica-orchestrator/src/facade/application/mod.rs; furica-orchestrator/src/workspace.rs
 %% 下钻：bootstrap.mmd; facade/flow.mmd; configuration/flow.mmd; prompts/flow.mmd; infrastructure/flow.mmd; voice.mmd; router.mmd
 flowchart LR
     shell["Shell"]:::external <--> facade["facade"]
@@ -11,6 +11,7 @@ flowchart LR
     router <-->|任务与执行器响应| executor["Executor"]:::external
     router <--> infrastructure
     router --> configuration
+    router -->|工作区只读| workspace["workspace"]
     router --> prompts["prompts"]
     router --> voice["voice"]
     classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4

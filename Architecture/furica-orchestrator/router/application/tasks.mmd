@@ -3,7 +3,7 @@
 %% 依据：furica-orchestrator/src/router/application/tasks.rs; furica-orchestrator/src/router/application/tools.rs; furica-executor/src/tasks/ports.rs
 flowchart LR
     executor["Executor"]:::external <-->|任务、控制与响应| tasks["tasks"]
-    tasks <-->|工具请求与回执| tools["tools"]:::external
+    tasks <-->|工具请求与结果| tools["tools"]:::external
     tasks <--> conversation["conversation"]:::external
     tasks --> delivery["delivery"]:::external
     tasks --> events["events"]:::external

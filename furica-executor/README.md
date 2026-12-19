@@ -16,8 +16,9 @@ and returns its task ID.
 - `Acp` runs an Agent or queries its status or history.
 
 Generate forwards each tool request to `TaskCallback::tool_request` with the task ID and
-call ID. The next model turn receives an acceptance receipt or a rejection. Each complete
-assistant or tool record is delivered as `TaskEvent::Record`. The Router saves it and acknowledges
+call ID. The next model turn receives that tool result. Speak, ACP and subtask results are
+acceptance receipts or rejections; synchronous tools return their outcome in the same exchange.
+Each complete assistant or tool record is delivered as `TaskEvent::Record`. The Router saves it and acknowledges
 its sequence before execution continues. Provisional model events and native TTS
 audio chunks are delivered through the same callback. Synthesis waits for actual
 playback progress after producing its last chunk. The scheduler calls `settled` once

@@ -2,7 +2,7 @@
 
 本轮以 `Architecture/furica-orchestrator` 与 `Architecture/furica-executor` 为职责依据。默认 Shell 使用无 Session 的输入入口。
 
-Executor 的 `tasks` 按 domain、ports、application 组织。`TaskRequest` 分为 Generate、Transcribe、Synthesize 和 Acp。提交时传入所用能力与执行限制。Executor 不读取业务 Session，不决定输入归属，不访问数据库。Generate 通过 `TaskCallback::tool_request` 提交工具请求，按调用 ID 将受理凭据或拒绝原因交回当前模型轮次。Steering 在当前调用及其工具交换结束后进入后续上下文；任务结束后拒绝补充指令。每条完整模型或工具记录通过回调交付，收到对应序号的保存确认后才继续。流式 TTS 保持逐块输出，合成完成后等待真实播放进度；上传与播放分别运行。
+Executor 的 `tasks` 按 domain、ports、application 组织。`TaskRequest` 分为 Generate、Transcribe、Synthesize 和 Acp。提交时传入所用能力与执行限制。Executor 不读取业务 Session，不决定输入归属，不访问数据库。Generate 通过 `TaskCallback::tool_request` 提交工具请求，按调用 ID 将工具结果交回当前模型轮次。speak、ACP 与子任务的结果是受理凭据或拒绝原因；同步工具返回本次结果。Steering 在当前调用及其工具交换结束后进入后续上下文；任务结束后拒绝补充指令。每条完整模型或工具记录通过回调交付，收到对应序号的保存确认后才继续。流式 TTS 保持逐块输出，合成完成后等待真实播放进度；上传与播放分别运行。
 
 Router 负责消息分类、Route 任务提交和单活 Main 的调度。等待队列在 SQLite 中按顺序保存消息 ID。标签集合与当前 main 的起始输入完全相同的消息可插队。Executor 在启动 main 或消费插队 ID 时回调编排层读取最新相关记忆。
 

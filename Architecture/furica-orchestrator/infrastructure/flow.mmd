@@ -1,6 +1,6 @@
 %% 范围：Orchestrator 基础设施；各能力均向应用层提供边界。
 %% 上层：../flow.mmd
-%% 依据：furica-orchestrator/src/infrastructure/mod.rs; furica-orchestrator/src/infrastructure/components/mod.rs; furica-orchestrator/src/infrastructure/sqlite/mod.rs; furica-orchestrator/src/infrastructure/audio/mod.rs; furica-orchestrator/src/infrastructure/prompts.rs
+%% 依据：furica-orchestrator/src/infrastructure/mod.rs; furica-orchestrator/src/infrastructure/components/mod.rs; furica-orchestrator/src/infrastructure/sqlite/mod.rs; furica-orchestrator/src/infrastructure/audio/mod.rs; furica-orchestrator/src/infrastructure/prompts.rs; furica-orchestrator/src/infrastructure/config_items.rs
 %% 下钻：sqlite/flow.mmd; audio.mmd
 flowchart LR
     caller["外部：启动与应用用例"]:::external
@@ -8,11 +8,13 @@ flowchart LR
     sqlite["sqlite<br/>配置、主对话 与任务记录"]
     audio["audio<br/>PCM 分段与有界输出队列"]
     prompts["prompts<br/>提示词 TOML 读取"]
+    config_items["config_items<br/>有界读取并解析 config-items.toml"]
     adapters["外部：Adapters / Local"]:::external
     caller <-->|"装配、当前实例与生命周期资源"| components
     caller <-->|"事务读写与确认结果"| sqlite
     caller <-->|"音频、分段事件与队列操作"| audio
     caller <-->|"模板内容"| prompts
+    caller <-->|"配置项定义"| config_items
     components -->|"读取并渲染启动模板"| prompts
     components -->|"构建能力实例"| adapters
     audio -->|"使用内置 VAD 能力"| adapters

@@ -1,0 +1,14 @@
+# 数据目录里的同名文件会覆盖这份默认定义。
+# 同一项不能同时写 options 和 options_from。只有声明且程序已绑定的 key 可以读写。
+
+[[item]]
+key = "reply_model"
+description = "后续 Main 与子任务使用的回复模型。当前任务继续使用提交时的模型。"
+edit = "select"
+options_from = "models"
+
+[[item]]
+key = "route_model"
+description = "后续话题标签与后台分流使用的模型。当前任务继续使用提交时的模型。"
+edit = "select"
+options_from = "models"

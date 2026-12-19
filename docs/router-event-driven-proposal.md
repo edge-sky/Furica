@@ -34,7 +34,7 @@ Router 先匹配事件类型和任务用途。需要语义判断时，提交一�
 
 ## 工具与 ACP
 
-[工具请求](../furica-orchestrator/src/router/application/tools.rs) 携带原任务 ID、调用 ID、工具名和参数。所有工具包括查询只返回受理凭据或拒绝原因。Executor 按调用 ID 完成本轮工具交换。Router 按[最终确认的任务状态](../furica-executor/src/tasks/application/mod.rs)分发一次业务结果。
+[工具请求](../furica-orchestrator/src/router/application/tools.rs) 携带原任务 ID、调用 ID、工具名和参数。`prepare_run`、ACP 查询、`create_subtask` 和 `speak` 只返回受理凭据或拒绝原因。Main 的配置与工作区工具直接返回本次结果。Executor 按调用 ID 完成本轮工具交换。Router 按[最终确认的任务状态](../furica-executor/src/tasks/application/mod.rs)分发一次业务结果。
 
 [ACP 任务](../furica-executor/src/tasks/application/acp.rs) 等待运行记录保存确认后启动 Agent。进度、提问和终态沿原任务返回。[权限请求交给用户](../furica-orchestrator/src/router/application/acp.rs)，普通问题先交给 Main。Main 缺少信息时转交用户。答复按运行 ID 和问题 ID 返回，过期或重复答复会被拒绝。
 

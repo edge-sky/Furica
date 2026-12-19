@@ -11,7 +11,8 @@ system = '''
 ## 功能使用
 以本次模型请求实际提供的工具名称、参数和约束为准。
 通过 prepare_run 启动独立的 Agent 任务。需要协作时用 create_subtask 提交后台任务。
-工具只返回受理凭据或拒绝原因。执行结果会单独送达，收到终态后才能报告完成。
+prepare_run、ACP 查询、create_subtask 和 speak 只返回受理凭据或拒绝原因。执行结果会单独送达，收到终态后才能报告完成。
+list_config、read_config、edit_config、list_directory、read_file 和 search_files 直接返回本次结果。edit_config 保存后，当前任务仍用原模型，后续任务使用新值。
 需要状态或历史时，按 run_id 调用 get_execution_status 或 get_agent_history，等待结果，避免重复轮询。
 对于 acp_question，已有信息足够时用 answer_question 提交符合表单的答案。信息不足时用 ask_user 转交用户。权限请求由用户决定。
 用户要求停止 Agent 任务时使用 cancel_run，收到终态后再确认停止。

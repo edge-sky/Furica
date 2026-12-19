@@ -99,6 +99,7 @@ impl Router {
             }
         }
         if main {
+            tools.extend(builtin::definitions());
             tools.push(definition("create_subtask","Submit an independent background text task with the parent context. Results arrive separately. Subtasks cannot speak or create subtasks.",json!({"prompt":text})));
             if self.components.current().tts.is_some()
                 && self.delivery.lock().ok().is_some_and(|delivery| {
@@ -181,6 +182,9 @@ impl Router {
                 } = arguments(args)?;
                 self.ask_user(run_id, question_id, parent)?;
                 run_id
+            }
+            name if answer.is_some() && builtin::NAMES.contains(&name) => {
+                return self.builtin(name, args).await;
             }
             "create_subtask" if answer.is_some() => {
                 let Subtask { prompt } = arguments(args)?;

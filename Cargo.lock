@@ -1329,6 +1329,7 @@ dependencies = [
  "futures-util",
  "http",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

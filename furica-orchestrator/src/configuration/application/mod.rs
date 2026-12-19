@@ -1,4 +1,5 @@
 pub mod credentials;
+pub(crate) mod items;
 pub mod models;
 mod validation;
 pub use models::{ModelConfig, ModelProtocol, ModelReference, ModelsConfig, ProviderConfig};

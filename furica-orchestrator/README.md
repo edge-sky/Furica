@@ -5,7 +5,7 @@ Furica 桌面应用的内嵌业务编排层。组织上下文并通过 Executor 
 
 [Router](../docs/router-event-driven-proposal.md) 接收用户输入与执行器响应，向 Shell 输出或向 Executor 派发任务。文字和有效语音转写固定进入 Main。子任务、ACP 运行及模型发起的查询结果按 `main`、`output` 或 `ignore` 分流。
 
-`health()` 的 `primary_task_id` 标识当前 Main。主任务通过 `create_subtask(prompt)` 创建后台任务。子任务继承完整上下文及 ACP 工具，使用 `reply` 模型。所有工具只返回受理凭据或拒绝原因。
+`health()` 的 `primary_task_id` 标识当前 Main。主任务通过 `create_subtask(prompt)` 创建后台任务。子任务继承完整上下文及 ACP 工具，使用 `reply` 模型。`prepare_run`、ACP 查询、`create_subtask` 和 `speak` 只返回受理凭据或拒绝原因。Main 的配置与工作区工具在当前工具交换中直接返回结果。
 
 `interrupt()` 与 VAD 起声只打断当前回答的文本和音频输出，保留主任务执行。
 音频队列由 Orchestrator 持有并先清空，再通知 Shell 清设备缓冲、丢弃旧代次输出。
@@ -77,6 +77,14 @@ v9 清理旧 Agent 记录，保留主对话与配置。每次 Agent 调用记录
 启动时校验配置、加载选中能力和本地文件；云端连接/账号是否有效仍需真实调用验证。
 
 配置校验错误携带 `field` 路径和具体的 `message`。设置页在对应字段或模块内显示文本，缺少必填项时阻止整次保存并保留草稿；未添加的供应商、未启用的 STT/TTS 或 ACP 不要求补配。
+
+## 内置工具
+
+Main 直接调用 `list_config`、`read_config`、`edit_config`、`list_directory`、`read_file` 和 `search_files`。子任务不提供这些工具。
+
+数据目录中的 `config-items.toml` 定义可编辑项；文件不存在时使用随包的 `reply_model` 与 `route_model`。`options` 与 `options_from` 互斥。静态白名单写成 `options = [{provider = "...", model = "..."}]`，`options_from = "models"` 表示当前目录中的模型。列出和保存时只保留目录里仍然存在、且被该项允许的 `{provider, model}`。绑定无法编辑的规则不会列出。`edit_config` 只改模型选择并热发布：当前任务保持提交时的模型，后续任务使用新值。成功发布沿用 `configuration_changed`。
+
+工作区工具只接受相对路径，逐级打开且不跟随符号链接，不打开特殊文件。目录列举、文件名搜索和单页读取都有条目数、访问次数和字节上限；超过 1 MiB 的文本仍可从第一页读起。配置数据库、其 sqlite 附属文件、指向数据库的硬链接和 `.host.lock.sqlite3` 不出现在结果中。
 
 ## 系统提示词
 

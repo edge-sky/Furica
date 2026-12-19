@@ -23,6 +23,10 @@ impl ConfigStore {
         Self { path }
     }
 
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub(crate) fn directory(&self) -> &Path {
         self.path.parent().unwrap_or_else(|| Path::new("."))
     }

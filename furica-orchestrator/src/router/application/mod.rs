@@ -8,6 +8,7 @@ mod journal;
 mod lifecycle;
 mod voice_lease;
 pub(super) use voice_lease::VoiceLease;
+mod builtin;
 mod conversation;
 mod events;
 mod output;

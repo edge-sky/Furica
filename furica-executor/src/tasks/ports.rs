@@ -112,7 +112,7 @@ pub trait TaskCallback: Send + Sync {
     async fn event(&self, task_id: Uuid, event: TaskEvent) -> Result<()>;
     /// Called once after terminal delivery, including when a terminal callback failed.
     fn settled(&self, _task_id: Uuid, _snapshot: &super::TaskSnapshot) {}
-    /// Submit a tool request to the Router. The current exchange receives only its receipt.
+    /// Submit a tool request to the Router. The current exchange receives the tool result.
     async fn tool_request(
         &self,
         _task_id: Uuid,

@@ -1,5 +1,6 @@
 //! One application boundary for saved updates and explicit reloads.
 use super::*;
+use crate::{configuration::application::items, infrastructure::config_items};
 
 impl Router {
     pub async fn update_configuration(self: &Arc<Self>, config: OrchestratorConfig) -> Result<()> {
@@ -28,11 +29,68 @@ impl Router {
             .map_err(|_| Error::storage())?
     }
 
+    /// Publish one model selection. Only `models` may change, so a live task keeps its model.
+    /// Like `update_configuration`, the write keeps running if the caller stops waiting.
+    pub(super) async fn commit_model_edit(
+        self: &Arc<Self>,
+        key: String,
+        value: Value,
+    ) -> Result<Value> {
+        let orchestrator = self.clone();
+        tokio::spawn(async move { orchestrator.apply_model_edit(key, value).await })
+            .await
+            .map_err(|_| {
+                Error::retryable("configuration_update_failed", "configuration worker failed")
+            })?
+    }
+
+    async fn apply_model_edit(self: &Arc<Self>, key: String, value: Value) -> Result<Value> {
+        let _update = self.components.update_lock.lock().await;
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(Error::retryable(
+                "orchestrator_not_ready",
+                "orchestrator has stopped",
+            ));
+        }
+        let current = self.components.current();
+        if current.cancelled.is_cancelled() {
+            return Err(Error::retryable(
+                "orchestrator_not_ready",
+                "orchestrator has stopped",
+            ));
+        }
+        let directory = self.config_store.directory().to_owned();
+        let items = tokio::task::spawn_blocking(move || config_items::load(&directory))
+            .await
+            .map_err(|_| {
+                Error::retryable("configuration_update_failed", "configuration worker failed")
+            })??;
+        let mut config = current.config.clone();
+        let stored = items::assign(&mut config, &items, &key, &value)?;
+        config.validate()?;
+        let mut active = serde_json::to_value(&current.config).map_err(|_| Error::config())?;
+        let mut next = serde_json::to_value(&config).map_err(|_| Error::config())?;
+        active.as_object_mut().unwrap().remove("models");
+        next.as_object_mut().unwrap().remove("models");
+        if active != next {
+            return Err(Error::conflict());
+        }
+        self.publish_models(current, config).await?;
+        Ok(stored)
+    }
+
     async fn apply_configuration(
         self: &Arc<Self>,
         supplied: Option<OrchestratorConfig>,
     ) -> Result<()> {
         let _update = self.components.update_lock.lock().await;
+        self.apply_configuration_locked(supplied).await
+    }
+
+    async fn apply_configuration_locked(
+        self: &Arc<Self>,
+        supplied: Option<OrchestratorConfig>,
+    ) -> Result<()> {
         if self.stopped.load(Ordering::Acquire) {
             return Err(Error::retryable(
                 "orchestrator_not_ready",
@@ -65,24 +123,7 @@ impl Router {
         active.as_object_mut().unwrap().remove("models");
         next.as_object_mut().unwrap().remove("models");
         if save && active == next && !current.cancelled.is_cancelled() {
-            let models = crate::infrastructure::components::build_models(&config.models)?;
-            let instructions = crate::infrastructure::components::load_instructions(
-                &config,
-                self.config_store.directory(),
-            )
-            .await?;
-            let candidate = Arc::new(current.with_models(config, instructions, models));
-            let _admission = self.state.lock().await;
-            let store = self.config_store.clone();
-            let resources = candidate.clone();
-            tokio::task::spawn_blocking(move || store.save(&resources.config))
-                .await
-                .map_err(|_| Error::storage())??;
-            self.components.publish(candidate);
-            drop(_admission);
-            self.resume_waiting().await;
-            self.emit(json!({"kind":"configuration_changed","applied":true}));
-            return Ok(());
+            return self.publish_models(current, config).await;
         }
         let candidate = Arc::new(
             self.components
@@ -100,6 +141,31 @@ impl Router {
         }
         self.emit(json!({"kind":"configuration_changed","applied":result.is_ok()}));
         result
+    }
+
+    async fn publish_models(
+        self: &Arc<Self>,
+        current: Arc<crate::infrastructure::components::Components>,
+        config: OrchestratorConfig,
+    ) -> Result<()> {
+        let models = crate::infrastructure::components::build_models(&config.models)?;
+        let instructions = crate::infrastructure::components::load_instructions(
+            &config,
+            self.config_store.directory(),
+        )
+        .await?;
+        let candidate = Arc::new(current.with_models(config, instructions, models));
+        let _admission = self.state.lock().await;
+        let store = self.config_store.clone();
+        let resources = candidate.clone();
+        tokio::task::spawn_blocking(move || store.save(&resources.config))
+            .await
+            .map_err(|_| Error::storage())??;
+        self.components.publish(candidate);
+        drop(_admission);
+        self.resume_waiting().await;
+        self.emit(json!({"kind":"configuration_changed","applied":true}));
+        Ok(())
     }
 
     fn check_startup_configuration(&self, candidate: &OrchestratorConfig) -> Result<()> {

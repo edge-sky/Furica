@@ -6,6 +6,7 @@ pub mod infrastructure;
 pub mod prompts;
 mod router;
 mod voice;
+mod workspace;
 
 pub use facade::application::Orchestrator;
 pub use infrastructure::components::Components;

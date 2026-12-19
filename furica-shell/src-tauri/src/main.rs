@@ -26,6 +26,18 @@ async fn start(
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
         Err(error) => return Err(error.into()),
     }
+    // Create the editable item list once; never overwrite a user's existing file.
+    match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(directory.join("config-items.toml"))
+    {
+        Ok(mut file) => file.write_all(include_bytes!(
+            "../../../furica-orchestrator/config-items.toml"
+        ))?,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
+        Err(error) => return Err(error.into()),
+    }
     let initial = std::env::var_os("FURICA_INITIAL_CONFIG").map(PathBuf::from);
     match furica_orchestrator::bootstrap::start_embedded(directory.clone(), initial).await {
         Ok(orchestrator) => Ok(orchestrator),
