@@ -1,7 +1,7 @@
 import { call, listen } from "./infrastructure/orchestrator.js";
 import { $ } from "./infrastructure/dom.js";
 import { resetRecords, requestOlderRecords, updateLatestControl, refreshRecords } from "./application/history.js";
-import { appendReply, finishReply, clearReplies } from "./application/live-replies.js";
+import { appendReply, finishReply, clearReplies, hasGeneratingReply } from "./application/live-replies.js";
 import { refreshQuestions } from "./application/questions.js";
 import { initConfiguration } from "./application/configuration.js";
 
@@ -29,6 +29,9 @@ function controls() {
   $("send").disabled = busy || sending || !health.ready || !health.text_available;
   $("send-label").textContent = sending ? "发送中…" : "发送";
   $("input").disabled = busy || !health.ready;
+  // Global interrupt stays one action. Show it only while a send, a live reply, the primary task, or playback can still be stopped.
+  const stoppable = sending || Boolean(health.primary_task_id) || Boolean(health.playback_active) || hasGeneratingReply();
+  $("interrupt").hidden = !stoppable;
   $("interrupt").disabled = busy || !health.ready;
   if (voice && document.body.dataset.voice !== "true") {
     // Capture the origin before the switch shrinks and the composer expands.
@@ -228,6 +231,7 @@ initConfiguration(action, showSettings);
     if (["resync", "storage", "configuration_changed", "voice_closed", "journal_changed", "output_interrupted"].includes(payload.kind)
         || (payload.kind === "task_state" && payload.state !== "Running")
         || (payload.kind === "transcript" && payload.message_id)) scheduleRefresh();
+    controls();
   });
   resetRecords(); controls();
   await Promise.all([refresh(), refreshQuestions(fail).catch(fail)]);

@@ -273,12 +273,27 @@ test("earlier readable history is loaded when the tail page cannot scroll", asyn
   assert.equal(bodies(silentUi).filter((text) => text === "仍在生成").length, 1);
 });
 
+test("interrupt stays hidden until a reply, the primary task, or playback can be stopped", async () => {
+  const idle = await page(() => null);
+  assert.equal(idle.get("interrupt").hidden, true);
+  idle.emit({ kind: "transcript", task_id: "live", user: false, text: "生成", final_chunk: false });
+  assert.equal(idle.get("interrupt").hidden, false);
+  assert.equal(idle.get("interrupt").disabled, false);
+  idle.emit({ kind: "transcript", task_id: "live", user: false, text: "完成", final_chunk: true });
+  assert.equal(idle.get("interrupt").hidden, true);
+  const active = await page((op) => op === "health" ? { primary_task_id: "main" } : null);
+  assert.equal(active.get("interrupt").hidden, false);
+  const playback = await page((op) => op === "health" ? { playback_active: true } : null);
+  assert.equal(playback.get("interrupt").hidden, false);
+});
+
 test("pending input keeps interrupt and queries usable and preserves edited draft", async () => {
   let finishInput;
   const ui = await page((op) => op === "input" ? new Promise((resolve) => { finishInput = resolve; }) : null);
   ui.get("input").value = "first request";
   const pending = ui.get("composer").onsubmit(event());
   assert.equal(ui.get("send").disabled, true);
+  assert.equal(ui.get("interrupt").hidden, false);
   assert.equal(ui.get("interrupt").disabled, false);
   assert.equal(ui.get("input").disabled, false);
   await ui.get("interrupt").onclick();

@@ -40,6 +40,13 @@ export function finishReply(task) {
   for (const reply of pending.values()) if (reply.task === task) reply.finished = true;
 }
 
+export function hasGeneratingReply() {
+  for (const reply of pending.values()) {
+    if (!reply.finished && reply.node.children[0]?.dataset?.state === "生成中") return true;
+  }
+  return false;
+}
+
 // Only retire terminal previews after a successful history read started after
 // the terminal event. This also handles a skipped event or a closed view.
 export function finishedReplies() {
