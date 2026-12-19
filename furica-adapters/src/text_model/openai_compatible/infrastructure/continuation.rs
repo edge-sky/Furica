@@ -1,6 +1,6 @@
 //! Chat reasoning is replayed only with its original source and matching public projection.
 use crate::infrastructure::text::{bad, bounded};
-use furica_core::{Result, text_model::*};
+use furica_executor::{Result, text_model::*};
 use serde_json::{Value, json};
 
 pub(super) fn encode(message: &AssistantMessage) -> Result<Value> {

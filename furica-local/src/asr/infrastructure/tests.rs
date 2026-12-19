@@ -1,5 +1,5 @@
 use super::*;
-use furica_core::audio::AudioFrame;
+use furica_executor::audio::AudioFrame;
 
 fn fixture(name: &str) -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

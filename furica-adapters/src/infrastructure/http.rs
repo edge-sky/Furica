@@ -1,5 +1,5 @@
 //! Shared HTTP safety and cancellation; no provider or audio semantics.
-use furica_core::{Error, Result};
+use furica_executor::{Error, Result};
 use reqwest::{Client, Response, Url, header::HeaderValue};
 use std::{future::Future, time::Duration};
 use tokio_util::sync::CancellationToken;

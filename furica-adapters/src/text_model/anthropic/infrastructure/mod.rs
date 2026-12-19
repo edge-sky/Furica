@@ -1,11 +1,11 @@
-//! Concrete implementation of Core's TextModel port.
+//! Concrete implementation of Executor's TextModel port.
 mod continuation;
 mod request;
 mod stream;
 use super::config::Config;
 use crate::infrastructure::text::{self, Http};
 use async_trait::async_trait;
-use furica_core::{
+use furica_executor::{
     Result,
     text_model::{ModelRequest, ModelStream, TextModel},
 };
@@ -22,7 +22,7 @@ impl Anthropic {
             "anthropic-messages",
             &c.endpoint,
             &c.model,
-            &c.isolation_scope,
+            &c.provider_id,
             &format!(
                 "{}:{}:{}",
                 c.version, c.supports_adaptive_thinking, c.supports_thinking_budget

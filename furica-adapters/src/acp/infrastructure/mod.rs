@@ -4,9 +4,8 @@
 
 use super::config::AcpConfig;
 mod connection;
+mod history;
 mod session;
-mod updates;
-use updates::{normalize_tool, normalize_update};
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -36,10 +35,10 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use furica_core::{
+use furica_executor::{
     Error, Result,
-    sessions::{
-        AcpSession, Answer, ExecutionEvent, ExecutionInput, Executor, PermissionOption,
+    conversation::{
+        AgentInvocation, Answer, ExecutionEvent, ExecutionInput, Executor, PermissionOption,
         PermissionOptionKind, QuestionDraft, QuestionKind, QuestionState, RunOutcome, RunState,
     },
 };
@@ -50,13 +49,37 @@ const MAX_SUMMARY_SOURCE_CHARS: usize = 4_096;
 const MAX_QUESTION_TEXT_CHARS: usize = 8_192;
 const MAX_QUESTION_OPTIONS: usize = 32;
 
+type SessionInputs = Arc<Mutex<Option<mpsc::UnboundedReceiver<ExecutionInput>>>>;
+
 pub struct AcpExecutor {
+    workspace: Option<std::path::PathBuf>,
+    fallbacks: Vec<AcpExecutor>,
+    next_agent: std::sync::atomic::AtomicUsize,
     config: AcpConfig,
     connections: tokio::sync::Mutex<Vec<Arc<connection::Runtime>>>,
     shutdown: CancellationToken,
 }
 
 impl AcpExecutor {
+    /// Bind every configured process to the application workspace and keep its own connection pool.
+    pub fn in_workspace(
+        default: AcpConfig,
+        fallbacks: Vec<AcpConfig>,
+        workspace: std::path::PathBuf,
+    ) -> Result<Self> {
+        if !workspace.is_absolute() {
+            return Err(Error::Config("ACP workspace must be absolute".into()));
+        }
+        let bind = |config| {
+            let mut executor = Self::new(config)?;
+            executor.workspace = Some(workspace.clone());
+            Ok(executor)
+        };
+        let mut executor = bind(default)?;
+        executor.fallbacks = fallbacks.into_iter().map(bind).collect::<Result<_>>()?;
+        Ok(executor)
+    }
+
     pub fn new(config: AcpConfig) -> Result<Self> {
         if config.agent_id.trim().is_empty()
             || config.command.as_os_str().is_empty()
@@ -68,6 +91,9 @@ impl AcpExecutor {
             return Err(Error::Config("invalid ACP process or timeout".into()));
         }
         Ok(Self {
+            workspace: None,
+            fallbacks: Vec::new(),
+            next_agent: Default::default(),
             config,
             connections: tokio::sync::Mutex::new(Vec::new()),
             shutdown: CancellationToken::new(),
@@ -102,13 +128,12 @@ enum PromptEnd {
 }
 
 enum NextAction {
-    Continue,
     Close,
     Fail(String),
 }
 
 fn protocol_error(message: impl Into<String>) -> agent_client_protocol::Error {
-    agent_client_protocol::Error::internal_error().data(Value::String(message.into()))
+    agent_client_protocol::Error::new(-32603, message)
 }
 
 fn truncate(value: &str, limit: usize) -> String {
@@ -480,7 +505,7 @@ async fn run_prompt(
         tokio::select! {
             biased;
             result = &mut request => {
-                return Ok(PromptEnd::Response(result.map_err(|error| Error::Protocol(error.to_string()))?));
+                return Ok(PromptEnd::Response(result.map_err(|error| Error::Protocol(format!("session/prompt ({}): {error}", i32::from(error.code))))?));
             }
             _ = cancel.cancelled() => {
                 send_cancel(connection, session_id, run_id, waiters, changes)?;

@@ -1,6 +1,6 @@
-//! Request-local protocol lifecycle, bounded buffering and Core event conversion.
+//! Request-local protocol lifecycle, bounded buffering and Executor event conversion.
 use crate::infrastructure::text::{self, Sse, bad};
-use furica_core::{Error, Result, text_model::*};
+use furica_executor::{Error, Result, text_model::*};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 

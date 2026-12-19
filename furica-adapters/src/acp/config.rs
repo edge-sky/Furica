@@ -1,10 +1,10 @@
-//! Host-selected ACP process and timeout configuration.
+//! Orchestrator-selected ACP process and timeout configuration.
 use std::{path::PathBuf, time::Duration};
 
 #[derive(Clone, Debug)]
 pub struct AcpConfig {
     pub command: PathBuf,
-    /// Stable host configuration reference, included in session provenance.
+    /// Stable orchestrator configuration reference, included in session provenance.
     pub agent_id: String,
     pub args: Vec<String>,
     pub auth_method: Option<String>,

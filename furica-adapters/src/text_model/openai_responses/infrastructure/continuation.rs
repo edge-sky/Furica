@@ -1,6 +1,6 @@
 //! Native continuation validation and its public content projection.
 use crate::infrastructure::text::{bad, string};
-use furica_core::{Result, text_model::*};
+use furica_executor::{Result, text_model::*};
 use serde_json::Value;
 
 /// Validate replayable item types and their public projection together.

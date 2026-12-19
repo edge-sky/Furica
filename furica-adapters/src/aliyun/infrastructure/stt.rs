@@ -1,11 +1,11 @@
-//! STT wire protocol and implementation of the Core capability port.
+//! STT wire protocol and implementation of the Executor capability port.
 use super::super::config::SttConfig;
 use crate::infrastructure::{
     http::{self, cancellable},
     speech,
 };
 use async_trait::async_trait;
-use furica_core::{
+use furica_executor::{
     Error, Result,
     stt::{Stt, Utterance},
 };

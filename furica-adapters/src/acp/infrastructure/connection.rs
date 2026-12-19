@@ -49,6 +49,15 @@ impl Runtime {
         }
         self.changed.notify_one();
     }
+    async fn unavailable(&self, context: &str) -> Error {
+        let reason = self
+            .stopped()
+            .await
+            .err()
+            .map(|err| err.to_string())
+            .unwrap_or_else(|| context.into());
+        Error::AgentUnavailable(reason)
+    }
     async fn stopped(&self) -> Result<()> {
         let mut finished = self.finished.clone();
         loop {
@@ -69,8 +78,8 @@ impl Drop for Lease {
     }
 }
 struct SessionJob {
-    session: AcpSession,
-    inputs: mpsc::UnboundedReceiver<ExecutionInput>,
+    session: AgentInvocation,
+    inputs: SessionInputs,
     events: mpsc::Sender<ExecutionEvent>,
     cancel: CancellationToken,
     reply: oneshot::Sender<(Result<()>, bool)>,
@@ -87,21 +96,121 @@ impl Executor for AcpExecutor {
     fn agent_id(&self) -> &str {
         &self.config.agent_id
     }
+    fn has_fallback(&self, id: &str) -> bool {
+        self.fallbacks.iter().any(|agent| agent.agent_id() == id)
+    }
     async fn shutdown(&self) -> Result<()> {
-        self.shutdown.cancel();
+        let mut result = Ok(());
+        for agent in std::iter::once(self).chain(&self.fallbacks) {
+            agent.shutdown.cancel();
+        }
+        for agent in std::iter::once(self).chain(&self.fallbacks) {
+            result = result.and(agent.stop_connections().await);
+        }
+        result
+    }
+    async fn load_history(
+        &self,
+        agent_id: &str,
+        workspace: &std::path::Path,
+        session_id: &str,
+    ) -> Result<Vec<Value>> {
+        let agent = std::iter::once(self)
+            .chain(&self.fallbacks)
+            .find(|agent| agent.agent_id() == agent_id)
+            .ok_or_else(|| Error::Config("original agent unavailable".into()))?;
+        if agent
+            .workspace
+            .as_deref()
+            .is_some_and(|path| path != workspace)
+            || !workspace.is_dir()
+        {
+            return Err(Error::Config("original workspace unavailable".into()));
+        }
+        tokio::select! {
+            biased;
+            _ = agent.shutdown.cancelled() => Err(Error::Closed),
+            result = history::load(&agent.config, workspace, session_id) => result,
+        }
+    }
+
+    async fn execute_run(
+        &self,
+        session: AgentInvocation,
+        inputs: mpsc::UnboundedReceiver<ExecutionInput>,
+        events: mpsc::Sender<ExecutionEvent>,
+        cancel: CancellationToken,
+    ) -> Result<()> {
+        if let Some(workspace) = &self.workspace {
+            if workspace != &session.workspace {
+                return Err(Error::Config(
+                    "ACP session differs from the configured workspace".into(),
+                ));
+            }
+            if !workspace.is_dir() {
+                return Err(Error::Config(
+                    "configured ACP workspace is unavailable".into(),
+                ));
+            }
+        }
+        let inputs = Arc::new(Mutex::new(Some(inputs)));
+        let count = 1 + self.fallbacks.len();
+        let first = self.next_agent.swap(0, Ordering::AcqRel);
+        let mut errors = Vec::new();
+        for offset in 0..count {
+            if self.shutdown.is_cancelled() || cancel.is_cancelled() {
+                return Err(Error::Closed);
+            }
+            let index = (first + offset) % count;
+            let agent = if index == 0 {
+                self
+            } else {
+                &self.fallbacks[index - 1]
+            };
+            let result = agent
+                .attempt(
+                    session.clone(),
+                    inputs.clone(),
+                    events.clone(),
+                    cancel.clone(),
+                )
+                .await;
+            let Err(Error::AgentUnavailable(reason)) = result else {
+                return result;
+            };
+            if self.shutdown.is_cancelled() || cancel.is_cancelled() {
+                return Err(Error::Closed);
+            }
+            errors.push(format!("{}: {reason}", agent.agent_id()));
+            // Only an unopened session still owns its undelivered input queue.
+            // On transport loss after opening, steer the next session to a backup.
+            if inputs.lock().map_err(|_| Error::Closed)?.is_none() {
+                self.next_agent
+                    .store((index + 1) % count, Ordering::Release);
+                break;
+            }
+        }
+        Err(Error::AgentUnavailable(errors.join(" | ")))
+    }
+}
+
+impl AcpExecutor {
+    async fn stop_connections(&self) -> Result<()> {
         let connections = self.connections.lock().await.clone();
         let mut failure = None;
         for runtime in connections {
-            if let Err(error) = runtime.stopped().await {
+            if runtime.finished.borrow().is_none()
+                && let Err(error) = runtime.stopped().await
+            {
                 failure.get_or_insert(error);
             }
         }
         failure.map_or(Ok(()), Err)
     }
-    async fn run_session(
+    async fn attempt(
         &self,
-        session: AcpSession,
-        inputs: mpsc::UnboundedReceiver<ExecutionInput>,
+        session: AgentInvocation,
+        inputs: SessionInputs,
         events: mpsc::Sender<ExecutionEvent>,
         cancel: CancellationToken,
     ) -> Result<()> {
@@ -138,18 +247,24 @@ impl Executor for AcpExecutor {
                 let worker = runtime.clone();
                 let config = self.config.clone();
                 let stop = self.shutdown.child_token();
+                let workspace = self.workspace.clone();
                 connections.push(runtime.clone());
                 tokio::spawn(async move {
-                    let result = serve(worker.clone(), config, receiver, ready, stop).await;
+                    let result =
+                        serve(worker.clone(), config, workspace, receiver, ready, stop).await;
                     worker.retire();
                     finished.send_replace(Some(result.map_err(|e| e.to_string())));
                 });
                 // A cancelled caller must not strand the reservation while initializing.
                 tokio::select! {
                     ready = ready_rx => {
-                        if ready.is_err() {
-                            runtime.stopped().await?;
-                            return Err(Error::Protocol("ACP initialization ended before ready".into()));
+                        match ready {
+                            Ok(Ok(())) => (),
+                            Ok(Err(error)) => {
+                                let _ = runtime.stopped().await;
+                                return Err(error);
+                            }
+                            Err(_) => return Err(runtime.unavailable("ACP initialization ended before ready").await),
                         }
                     },
                     _ = local_cancel.cancelled() => return Err(Error::Closed),
@@ -168,39 +283,118 @@ impl Executor for AcpExecutor {
                 reply,
                 lease,
             })
-            .map_err(|_| Error::Closed)?;
+            .map_err(|_| Error::AgentUnavailable("connection stopped accepting sessions".into()))?;
         match response.await {
             Ok((result, wait_exit)) => {
                 if wait_exit {
-                    runtime.stopped().await?;
+                    let stopped = runtime.stopped().await;
+                    return result.and(stopped);
                 }
                 result
             }
-            Err(_) => {
-                runtime.stopped().await?;
-                Err(Error::Protocol(
-                    "ACP connection ended while session was open".into(),
-                ))
-            }
+            Err(_) => Err(runtime
+                .unavailable("ACP connection ended while session was open")
+                .await),
         }
     }
 }
 
+fn rpc_error(method: &str, error: agent_client_protocol::Error) -> Error {
+    let message = format!("{method} ({}): {error}", i32::from(error.code));
+    if agent_client_protocol::is_incoming_transport_closed(&error) {
+        Error::AgentUnavailable(message)
+    } else {
+        Error::Protocol(message)
+    }
+}
+
+pub(super) async fn initialize(
+    connection: &ConnectionTo<Agent>,
+    config: &AcpConfig,
+) -> Result<agent_client_protocol::schema::v1::AgentCapabilities> {
+    let capabilities = ClientCapabilities::default()
+        .elicitation(ElicitationCapabilities::new().form(ElicitationFormCapabilities::new()));
+    let request = InitializeRequest::new(ProtocolVersion::V1)
+        .client_capabilities(capabilities)
+        .client_info(Implementation::new(
+            "furica-executor",
+            env!("CARGO_PKG_VERSION"),
+        ));
+    let init = tokio::time::timeout(
+        config.handshake_timeout,
+        connection.send_request(request).block_task(),
+    )
+    .await
+    .map_err(|_| Error::AgentUnavailable("ACP initialization timed out".into()))?
+    .map_err(|e| rpc_error("initialize", e))?;
+    if init.protocol_version != ProtocolVersion::V1 {
+        return Err(Error::Protocol(
+            "agent selected unsupported ACP protocol version".into(),
+        ));
+    }
+    if let Some(method) = &config.auth_method {
+        let advertised = init
+            .auth_methods
+            .iter()
+            .find(|m| m.id().to_string() == *method)
+            .ok_or_else(|| Error::Protocol("configured auth method was not advertised".into()))?;
+        if !matches!(advertised, AuthMethod::Agent(_)) {
+            return Err(Error::Protocol(
+                "configured auth method requires unsupported terminal authentication".into(),
+            ));
+        }
+        tokio::time::timeout(
+            config.handshake_timeout,
+            connection
+                .send_request(AuthenticateRequest::new(method.clone()))
+                .block_task(),
+        )
+        .await
+        .map_err(|_| Error::Timeout("ACP authentication"))?
+        .map_err(|e| rpc_error("authenticate", e))?;
+    }
+    Ok(init.agent_capabilities)
+}
+
+pub(super) fn transport(config: &AcpConfig, workspace: Option<&std::path::Path>) -> AcpAgent {
+    let mut launch = AcpAgentConfig::new(&config.command);
+    if let Some(workspace) = workspace {
+        // The SDK owns the process group but has no cwd option. env execs the agent
+        // in place and passes paths/arguments literally, including spaces.
+        launch = AcpAgentConfig::new("/usr/bin/env")
+            .arg("-C")
+            .arg(workspace.to_string_lossy())
+            .arg(config.command.to_string_lossy());
+        if let Some(parent) = config.command.parent().filter(|p| p.is_absolute()) {
+            let mut paths = vec![parent.to_owned()];
+            paths.extend(
+                std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+                    .filter(|p| p.is_absolute()),
+            );
+            paths.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(std::path::PathBuf::from));
+            if let Ok(path) = std::env::join_paths(paths) {
+                launch = launch.env("PATH", path.to_string_lossy());
+            }
+        }
+    }
+    AcpAgent::new(launch.args(config.args.clone()))
+}
 async fn serve(
     runtime: Arc<Runtime>,
     config: AcpConfig,
+    workspace: Option<std::path::PathBuf>,
     mut requests: mpsc::UnboundedReceiver<SessionJob>,
-    ready: oneshot::Sender<()>,
+    ready: oneshot::Sender<Result<()>>,
     stop: CancellationToken,
 ) -> Result<()> {
     let routes: Routes = Arc::new(Mutex::new(HashMap::new()));
     let notification_routes = routes.clone();
     let permission_routes = routes.clone();
     let elicitation_routes = routes.clone();
-    let transport = AcpAgent::new(AcpAgentConfig::new(&config.command).args(config.args.clone()));
+    let transport = transport(&config, workspace.as_deref());
     let result = agent_client_protocol::Client
             .builder()
-            .name("furica-core")
+            .name("furica-executor")
             .on_receive_notification(
                 async move |notification: SessionNotification, _cx| {
                     let Some(route) = lookup(&notification_routes, &notification.session_id.to_string()) else { return Ok(()); };
@@ -218,7 +412,6 @@ async fn serve(
                         }
                         active.as_ref().map(|run|run.id)
                     };
-                    if let Some(event)=normalize_update(run_id,&value){notification_events.send(event).await.map_err(|_|protocol_error("event receiver closed"))?;}
                     if let Some(run_id)=run_id {
                         notification_events.send(ExecutionEvent::Update{run_id,update:value}).await.map_err(|_|protocol_error("progress receiver closed"))?;
                     }
@@ -251,8 +444,6 @@ async fn serve(
                             RequestPermissionOutcome::Cancelled,
                         ));
                     };
-                    let tool=serde_json::to_value(&request.tool_call).map_err(|e|protocol_error(e.to_string()))?;
-                    if let Some(event)=normalize_tool(Some(run_id),&tool){permission_events.send(event).await.map_err(|_|protocol_error("event receiver closed"))?;}
                     let question_id = draft.id;
                     let (sender, receiver) = oneshot::channel();
                     if permission_waiters
@@ -390,48 +581,20 @@ async fn serve(
             )
 
         .connect_with(transport, async move |connection: ConnectionTo<Agent>| {
-                let capabilities = ClientCapabilities::default().elicitation(
-                    ElicitationCapabilities::new()
-                        .form(ElicitationFormCapabilities::new()),
-                );
-                let initialize = InitializeRequest::new(ProtocolVersion::V1)
-                    .client_capabilities(capabilities)
-                    .client_info(Implementation::new("furica-core", env!("CARGO_PKG_VERSION")));
-                let init = tokio::select! {
-                    biased;
-                    _ = stop.cancelled() => return Ok(()),
-                    result = tokio::time::timeout(
-                        config.handshake_timeout,
-                        connection.send_request(initialize).block_task(),
-                    ) => result
-                        .map_err(|_| protocol_error("ACP initialization timed out"))??,
-                };
-                if init.protocol_version != ProtocolVersion::V1 {
-                    return Err(protocol_error(
-                        "agent selected unsupported ACP protocol version",
-                    ));
+            let handshake = tokio::select! {
+                biased;
+                _ = stop.cancelled() => return Ok(()),
+                result = initialize(&connection, &config) => result,
+            };
+            let supports_close = match handshake {
+                Ok(capabilities) => capabilities.session_capabilities.close.is_some(),
+                Err(error) => {
+                    let _ = ready.send(Err(error));
+                    return Ok(());
                 }
-                if let Some(method) = &config.auth_method {
-                    let advertised = init.auth_methods.iter().find(|m| m.id().to_string() == *method)
-                        .ok_or_else(|| protocol_error("configured auth method was not advertised"))?;
-                    if !matches!(advertised, AuthMethod::Agent(_)) {
-                        return Err(protocol_error("configured auth method requires unsupported terminal authentication"));
-                    }
-                    tokio::select! {
-                        biased;
-                        _ = stop.cancelled() => return Ok(()),
-                        result = tokio::time::timeout(
-                            config.handshake_timeout,
-                            connection.send_request(AuthenticateRequest::new(method.clone())).block_task(),
-                        ) => {
-                            result.map_err(|_| protocol_error("ACP authentication timed out"))??;
-                        }
-                    }
-                }
-                let supports_close = init.agent_capabilities.session_capabilities.close.is_some();
-
+            };
             runtime.shared.store(supports_close, Ordering::Release);
-            let _ = ready.send(());
+            let _ = ready.send(Ok(()));
             let mut sessions = FuturesUnordered::new();
             let mut idle_since = None;
             loop {
@@ -465,19 +628,22 @@ async fn serve(
                                 cancel: job.cancel, close_failed: AtomicBool::new(false),
                             });
                             let _cancel_handlers = route.cancel.clone().drop_guard();
-                            let result = session::drive(connection, runtime.clone(), routes, route.clone(), config, job.session, job.inputs).await;
+                            let result = session::drive(connection.clone(), runtime.clone(), routes, route.clone(), config, job.session, job.inputs).await;
                             route.cancel.cancel();
                             cancel_all_waiters(&route.waiters, &route.questions);
                             let failed_close = route.close_failed.load(Ordering::Acquire);
                             // Unknown remote state is never reused. Other live sessions may finish.
                             if result.is_err() { runtime.retire(); }
                             let wait_exit = !supports_close || failed_close;
-                            let result = if failed_close { Ok(()) } else { result.map_err(|e| Error::Protocol(e.to_string())) };
+                            let result = if connection.is_incoming_closed() || result.as_ref().is_err_and(agent_client_protocol::is_incoming_transport_closed) {
+                                Err(Error::AgentUnavailable("ACP transport closed".into()))
+                            } else if failed_close { Ok(()) } else { result.map_err(|e| Error::Protocol(e.to_string())) };
                             drop(job.lease);
                             let _ = job.reply.send((result, wait_exit));
                         });
                     }
                     _ = sessions.next(), if !sessions.is_empty() => {},
+                    _ = connection.incoming_closed() => return Err(protocol_error("ACP transport closed")),
                     _ = runtime.changed.notified() => {},
                     _ = idle => {
                         let mut state = runtime.admission.lock().map_err(|_| protocol_error("admission lock poisoned"))?;

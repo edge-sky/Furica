@@ -43,8 +43,8 @@ pub(super) async fn drive(
     routes: Routes,
     route: Arc<Route>,
     config: AcpConfig,
-    session: AcpSession,
-    mut inputs: mpsc::UnboundedReceiver<ExecutionInput>,
+    session: AgentInvocation,
+    inputs: SessionInputs,
 ) -> std::result::Result<(), agent_client_protocol::Error> {
     let supports_close = runtime.supports_close();
     let events = route.events.clone();
@@ -65,7 +65,11 @@ pub(super) async fn drive(
             .block_task(),
     )
     .await
-    .map_err(|_| protocol_error("ACP session creation timed out"))??;
+    .map_err(|_| protocol_error("ACP session creation timed out"))?
+    .map_err(|mut error| {
+        error.message = format!("session/new ({}): {}", i32::from(error.code), error.message);
+        error
+    })?;
     let remote_session_id = opened.session_id;
     let result = async {
         if cancel.is_cancelled() {
@@ -81,9 +85,12 @@ pub(super) async fn drive(
         routes.lock().map_err(|_| protocol_error("route lock poisoned"))?
             .insert(remote_session_id.to_string(), route.clone());
         let _registration = Registration { routes: routes.clone(), id: remote_session_id.to_string() };
+        let mut inputs = inputs.lock().map_err(|_| protocol_error("input lock poisoned"))?
+            .take().ok_or_else(|| protocol_error("ACP inputs already claimed"))?;
         events
             .send(ExecutionEvent::Opened {
-                remote_session_id: remote_session_id.to_string(),
+                agent_id: config.agent_id.clone(),
+                session_id: remote_session_id.to_string(),
             })
             .await
             .map_err(|_| protocol_error("event receiver closed"))?;
@@ -131,7 +138,8 @@ pub(super) async fn drive(
                                         state: RunState::Cancelled, summary: String::new(), error: None,
                                         stop_reason: Some("cancelled_before_prompt".into()),
                                     }}).await.map_err(|_| protocol_error("event receiver closed"))?;
-                                    continue;
+                                    cleanup(&runtime, &route, &connection, &remote_session_id, supports_close, config.cancel_timeout).await?;
+                                    return Ok(());
                                 }
                                 Some(ExecutionInput::Close) | None => {
                                     cleanup(&runtime, &route, &connection, &remote_session_id, supports_close, config.cancel_timeout).await?;
@@ -169,7 +177,10 @@ pub(super) async fn drive(
                                 .map_err(|_| protocol_error("active run lock poisoned"))? =
                                 None;
                             cancel_all_waiters(&waiters, &question_tx);
-                            return Err(protocol_error(error.to_string()));
+                            return Err(protocol_error(match error {
+                                Error::Protocol(message) => message,
+                                other => other.to_string(),
+                            }));
                         }
                     };
                     let summary = active
@@ -182,11 +193,11 @@ pub(super) async fn drive(
                     let (outcome, next) = match end {
                         PromptEnd::Response(response) => (
                             response_outcome(response, summary, false),
-                            NextAction::Continue,
+                            NextAction::Close,
                         ),
                         PromptEnd::Timeout(Ok(response)) => (
                             response_outcome(response, summary, true),
-                            NextAction::Continue,
+                            NextAction::Close,
                         ),
                         PromptEnd::Timeout(Err(error)) => (
                             interrupted_outcome(
@@ -199,7 +210,7 @@ pub(super) async fn drive(
                         ),
                         PromptEnd::CancelRun(Ok(response)) => (
                             response_outcome(response, summary, false),
-                            NextAction::Continue,
+                            NextAction::Close,
                         ),
                         PromptEnd::CancelRun(Err(error)) => (
                             interrupted_outcome(
@@ -236,7 +247,6 @@ pub(super) async fn drive(
                         .await
                         .map_err(|_| protocol_error("event receiver closed"))?;
                     match next {
-                        NextAction::Continue => {}
                         NextAction::Close => {
                             cancel_all_waiters(&waiters, &question_tx);
                             let close = cleanup(

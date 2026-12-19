@@ -1,11 +1,11 @@
-//! Concrete implementation of Core's TextModel port.
+//! Concrete implementation of Executor's TextModel port.
 mod continuation;
 mod request;
 mod stream;
 use super::config::Config;
 use crate::infrastructure::text::{self, Http};
 use async_trait::async_trait;
-use furica_core::{
+use furica_executor::{
     Error, Result,
     text_model::{ModelRequest, ModelStream, TextModel},
 };
@@ -30,7 +30,7 @@ impl OpenAiCompatible {
             "chat-completions",
             &config.endpoint,
             &config.model,
-            &config.isolation_scope,
+            &config.provider_id,
             &format!(
                 "{}:{}",
                 config.max_tokens_field, config.supports_reasoning_effort

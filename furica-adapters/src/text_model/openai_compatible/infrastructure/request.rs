@@ -1,7 +1,7 @@
-//! Translate the Core application input to this provider's request.
+//! Translate the Executor application input to this provider's request.
 use super::{OpenAiCompatible, continuation};
 use crate::infrastructure::text::{self, bounded, data_message, effort};
-use furica_core::{Error, Result, text_model::*};
+use furica_executor::{Error, Result, text_model::*};
 use serde_json::{Value, json};
 
 impl OpenAiCompatible {

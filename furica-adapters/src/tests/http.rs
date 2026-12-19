@@ -101,11 +101,16 @@ pub(crate) async fn respond(
         }
         // A terminal/error/drop must close local resources without server EOF.
         let mut byte = [0; 1];
-        let n = tokio::time::timeout(Duration::from_secs(3), socket.read(&mut byte))
+        let closed = tokio::time::timeout(Duration::from_secs(3), socket.read(&mut byte))
             .await
-            .expect("client retained response after completion/drop")
-            .unwrap();
-        assert_eq!(n, 0);
+            .expect("client retained response after completion/drop");
+        // Closing a response with unread data can reset the socket on macOS.
+        // Both EOF and reset prove closure; timeouts and other errors still fail.
+        match closed {
+            Ok(0) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => (),
+            other => panic!("expected client closure, got {other:?}"),
+        }
     });
     (url, rx, handle)
 }

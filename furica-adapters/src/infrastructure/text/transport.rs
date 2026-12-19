@@ -2,7 +2,7 @@
 use super::{LIMIT, bad, bounded};
 use crate::infrastructure::http;
 use bytes::Bytes;
-use furica_core::{Error, Result};
+use furica_executor::{Error, Result};
 use futures_util::StreamExt;
 use reqwest::{Client, Response, header::HeaderValue};
 use serde_json::Value;

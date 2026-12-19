@@ -1,3 +1,4 @@
 [workspace]
-members = ["furica-core", "furica-local", "furica-adapters", "furica-host"]
+members = ["furica-executor", "furica-local", "furica-adapters", "furica-orchestrator", "furica-shell/src-tauri"]
+default-members = ["furica-executor", "furica-local", "furica-adapters", "furica-orchestrator"]
 resolver = "3"

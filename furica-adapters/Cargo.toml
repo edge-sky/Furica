@@ -19,7 +19,7 @@ volcengine = ["cloud", "dep:uuid"]
 
 [dependencies]
 agent-client-protocol = { version = "3.3", features = ["process"], optional = true }
-furica-core = { path = "../furica-core" }
+furica-executor = { path = "../furica-executor" }
 async-trait = "0.1"
 futures-core = "0.3"
 tokio = { version = "1", features = ["rt", "sync", "macros", "time"] }

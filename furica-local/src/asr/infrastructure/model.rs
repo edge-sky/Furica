@@ -1,8 +1,7 @@
 use std::path::Path;
 
-use furica_core::{Error, Result};
+use furica_executor::{Error, Result};
 use ort::{
-    execution_providers::CPUExecutionProvider,
     metadata::ModelMetadata,
     session::{Session, run_options::RunOptions},
     tensor::TensorElementType,
@@ -17,12 +16,7 @@ pub(super) fn error(error: ort::Error) -> Error {
 }
 
 pub(super) fn load(path: &Path) -> Result<Session> {
-    Session::builder()
-        .and_then(|b| b.with_execution_providers([CPUExecutionProvider::default().build()]))
-        .and_then(|b| b.with_intra_threads(2))
-        .and_then(|b| b.with_inter_threads(1))
-        .and_then(|b| b.commit_from_file(path))
-        .map_err(error)
+    crate::onnx::load_file(path, 2).map_err(error)
 }
 
 pub(super) fn validate(session: &Session, vocab: usize) -> Result<()> {

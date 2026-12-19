@@ -1,4 +1,4 @@
-//! Provider configuration; model and credential choices remain host-owned.
+//! Provider configuration; model and credential choices remain orchestrator-owned.
 /// Credentials intentionally do not implement Debug or Serialize.
 #[derive(Clone)]
 pub struct SttConfig {

@@ -1,0 +1,8 @@
+<unk> 0
+<|zh|> 1
+<|NEUTRAL|> 2
+<|Speech|> 3
+<|withitn|> 4
+你 5
+好 6
+▁ 7

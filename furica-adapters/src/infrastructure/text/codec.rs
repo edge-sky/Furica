@@ -1,6 +1,6 @@
 //! Shared request bounds, continuation scope and protocol value conversion.
 use crate::infrastructure::http;
-use furica_core::{Error, Result, text_model::*};
+use furica_executor::{Error, Result, text_model::*};
 use serde_json::{Value, json};
 
 pub(crate) const LIMIT: usize = 1024 * 1024;
@@ -62,7 +62,7 @@ pub(crate) fn scope(
     protocol: &str,
     endpoint: &str,
     model: &str,
-    isolation: &str,
+    provider_id: &str,
     settings: &str,
 ) -> Result<String> {
     http::text(endpoint, "text endpoint")?;
@@ -77,9 +77,9 @@ pub(crate) fn scope(
         ));
     }
     http::text(model, "model")?;
-    http::text(isolation, "credential-free account/tenant scope")?;
+    http::text(provider_id, "provider identity")?;
     // Length-delimited serialization prevents ambiguous scope concatenation.
-    Ok(json!([protocol, endpoint, model, isolation, settings]).to_string())
+    Ok(json!([protocol, endpoint, model, provider_id, settings]).to_string())
 }
 /// Bound input payloads before constructing a second provider-shaped copy.
 /// The final serialized request has its own exact wire-size check in Http::open.
