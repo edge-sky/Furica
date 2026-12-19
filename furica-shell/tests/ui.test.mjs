@@ -30,6 +30,7 @@ class Element {
   getAttribute(key) { return this.attributes[key] ?? null; }
   focus() {}
   setPointerCapture() {}
+  requestSubmit() { return this.onsubmit?.({ preventDefault() {} }); }
 }
 
 async function page(invoke, selectPath = () => null, prepare) {
@@ -353,6 +354,79 @@ test("interruption freezes old text and accepts a new generation on the same pri
   assert.equal(ui.get("pending-replies").children[1].children[1].textContent, "new answer");
 });
 
+test("the composer refits wrapped drafts and returns to a single row after sending", async () => {
+  const ui = await page(() => null);
+  const input = ui.get("input");
+  input.value = "第一行\n第二行";
+  input.scrollHeight = 60;
+  input.oninput();
+  assert.equal(input.style.height, "60px");
+  input.value = "第一行";
+  input.scrollHeight = 36;
+  input.oninput();
+  assert.equal(input.style.height, "36px");
+  input.selectionStart = input.selectionEnd = input.value.length;
+  input.scrollHeight = 60;
+  await input.onkeydown({ ...event(), key: "Enter", shiftKey: true });
+  assert.equal(input.style.height, "60px");
+  await ui.get("composer").onsubmit(event());
+  assert.equal(input.style.height, "auto");
+});
+
+test("Enter sends, modified Enter breaks the line, and IME confirmation does not send", async () => {
+  const ui = await page(() => null);
+  const input = ui.get("input");
+  assert.equal(input.title, "Enter 发送，Shift、⌘ 或 Ctrl + Enter 换行");
+  assert.equal(input.getAttribute("aria-keyshortcuts"), "Enter");
+  assert.equal(ui.get("send").title, "Enter 发送");
+  const key = (fields) => ({ prevented: false, preventDefault() { this.prevented = true; }, ...fields });
+  input.value = "abCD";
+  input.selectionStart = 1;
+  input.selectionEnd = 3;
+  input.onkeydown(key({ key: "Enter", metaKey: true }));
+  assert.equal(input.value, "a\nD");
+  assert.equal(input.selectionStart, 2);
+  assert.equal(input.selectionEnd, 2);
+  input.selectionStart = 3;
+  input.selectionEnd = 3;
+  input.onkeydown(key({ key: "Enter", ctrlKey: true }));
+  assert.equal(input.value, "a\nD\n");
+  input.value = "第一行";
+  input.selectionStart = input.value.length;
+  input.selectionEnd = input.value.length;
+  input.onkeydown(key({ key: "Enter", shiftKey: true }));
+  assert.equal(input.value, "第一行\n");
+  assert.equal(ui.calls.some((call) => call.operation === "input"), false);
+  const alt = key({ key: "Enter", altKey: true });
+  input.onkeydown(alt);
+  assert.equal(alt.prevented, false);
+  input.value = "   ";
+  const blank = key({ key: "Enter" });
+  await input.onkeydown(blank);
+  assert.equal(blank.prevented, true);
+  assert.equal(input.value, "   ");
+  assert.equal(ui.calls.some((call) => call.operation === "input"), false);
+  input.value = "你好";
+  input.oncompositionstart();
+  const confirm = key({ key: "Enter", isComposing: false, keyCode: 13 });
+  await input.onkeydown(confirm);
+  assert.equal(confirm.prevented, false);
+  assert.equal(input.value, "你好");
+  await input.onkeydown(key({ key: "Enter", isComposing: true }));
+  await input.onkeydown(key({ key: "Enter", keyCode: 229 }));
+  assert.equal(ui.calls.some((call) => call.operation === "input"), false);
+  input.oncompositionend();
+  await input.onkeydown(key({ key: "Enter" }));
+  assert.equal(ui.calls.some((call) => call.operation === "input"), false);
+  await ui.flush();
+  const send = key({ key: "Enter" });
+  await input.onkeydown(send);
+  assert.equal(send.prevented, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(ui.calls.find((call) => call.operation === "input").args)), { text: "你好" });
+  assert.equal(input.value, "");
+  assert.equal(ui.get("send").title, "Enter 发送");
+});
+
 function findElement(root, predicate) {
   if (predicate(root)) return root;
   for (const child of root.children ?? []) { const found = findElement(child, predicate); if (found) return found; }
@@ -596,6 +670,21 @@ test("voice presentation follows confirmed channel, preserves draft, and recover
   assert.equal(voice.getAttribute("aria-pressed"), "false");
   assert.equal(ui.get("voice-panel").hidden, true);
   assert.equal(ui.get("input").value, "unfinished draft");
+});
+
+test("typing and sending during voice input leave capture running", async () => {
+  const ui = await page((op) => op === "health" ? { voice_channel_id: "channel", voice_available: true } : null);
+  assert.equal(ui.get("input").disabled, false);
+  assert.equal(ui.get("send").hidden, false);
+  assert.equal(ui.get("send").disabled, false);
+  ui.get("input").value = "边说边写";
+  await ui.get("input").onkeydown({ ...event(), key: "Enter" });
+  await ui.flush();
+  assert.deepEqual(ui.calls.filter(c => c.operation === "input").map(c => c.args.text), ["边说边写"]);
+  assert.equal(ui.get("input").value, "");
+  assert.equal(ui.get("voice").getAttribute("aria-pressed"), "true");
+  assert.equal(ui.get("voice-pause").disabled, false);
+  assert.ok(!ui.calls.some(c => c.operation.startsWith("voice_")));
 });
 
 test("VAD controls save numeric values without changing selected speech models", async () => {

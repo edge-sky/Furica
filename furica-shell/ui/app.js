@@ -14,7 +14,9 @@ let pauseRevision = 0;
 let outputGeneration = 0;
 const fail = (error) => { $("error").textContent = error?.message ?? String(error); $("error").hidden = false; };
 const clearError = () => { $("error").hidden = true; };
-const sendShortcut = /Mac|iPhone|iPad/.test(window.navigator?.platform ?? "") ? "⌘ + Enter 发送" : "Ctrl + Enter 发送";
+const sendShortcut = "Enter 发送";
+const inputShortcut = "Enter 发送，Shift、⌘ 或 Ctrl + Enter 换行";
+let composing = false;
 
 function workspaceFeedback(text) {
   const feedback = $("workspace-feedback");
@@ -47,6 +49,8 @@ function controls() {
   $("voice-pause").setAttribute("aria-pressed", String(paused));
   $("voice-panel").dataset.paused = String(paused);
   $("composer-hint").textContent = health.ready && !health.text_available ? "请在设置中选择默认文本模型" : "";
+  $("input").title = inputShortcut;
+  $("input").setAttribute("aria-keyshortcuts", "Enter");
   $("send").title = sending ? "发送中…" : sendShortcut;
   for (const id of ["config-save", "config-reload", "config-active"]) $(id).disabled = busy;
 }
@@ -105,6 +109,34 @@ function scheduleRefresh() {
   refreshTimer = setTimeout(() => { refreshTimer = null; refresh().catch(fail); }, 120);
 }
 
+function fitInput() {
+  const input = $("input");
+  input.style.height = "auto";
+  // CSS caps the visible height, including when only the window height changes.
+  if (input.value) input.style.height = `${input.scrollHeight}px`;
+}
+function insertNewline(input) {
+  const start = input.selectionStart ?? input.value.length;
+  const end = input.selectionEnd ?? start;
+  const next = start + 1;
+  input.value = `${input.value.slice(0, start)}\n${input.value.slice(end)}`;
+  input.selectionStart = next;
+  input.selectionEnd = next;
+  fitInput();
+  if (next === input.value.length) input.scrollTop = input.scrollHeight;
+}
+if (typeof ResizeObserver !== "undefined") {
+  let width;
+  new ResizeObserver(([entry]) => {
+    if (!entry.contentRect.width || width === entry.contentRect.width) return;
+    width = entry.contentRect.width;
+    // Reflowing a wrapped draft can change the observed height.
+    if ($("input").value) requestAnimationFrame(fitInput);
+  }).observe($("text-entry"));
+}
+$("input").oninput = fitInput;
+$("input").oncompositionstart = () => { composing = true; };
+$("input").oncompositionend = () => { setTimeout(() => { composing = false; }, 0); };
 $("composer").onsubmit = async (event) => {
   event.preventDefault();
   if ($("send").disabled || !$("input").value.trim()) return;
@@ -112,12 +144,18 @@ $("composer").onsubmit = async (event) => {
   sending = true; clearError(); controls();
   try {
     await call("input", { text });
-    if ($("input").value === text) $("input").value = "";
+    if ($("input").value === text) { $("input").value = ""; fitInput(); }
   } catch (error) { fail(error); }
   finally { sending = false; scheduleRefresh(); controls(); }
 };
 $("input").onkeydown = (event) => {
-  if (!event.isComposing && (event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); $("composer").requestSubmit(); }
+  if (event.key !== "Enter") return;
+  // Confirming an IME candidate uses Enter and must not send or insert a newline.
+  if (event.isComposing || composing || event.keyCode === 229 || event.which === 229) return;
+  if (event.shiftKey || event.metaKey || event.ctrlKey) { event.preventDefault(); insertNewline($("input")); return; }
+  if (event.altKey) return;
+  event.preventDefault();
+  return $("composer").requestSubmit();
 };
 $("interrupt").onclick = () => action(() => call("interrupt"));
 $("voice").onclick = () => action(() => call(health.voice_channel_id ? "voice_stop" : "voice_start"));
