@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
 import test from "node:test";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,7 +9,8 @@ import { createContext, SourceTextModule } from "node:vm";
 
 // Minimal DOM fixture for interaction tests; the real HTML supplies the IDs.
 class Element {
-  children = []; attributes = {}; value = ""; disabled = false; hidden = false;
+  constructor(tag = "") { this.tagName = String(tag).toUpperCase(); }
+  children = []; attributes = {}; style = {}; value = ""; disabled = false; hidden = false;
   textContent = ""; scrollTop = 0; scrollHeight = 0; clientHeight = 0; dataset = {};
   append(...nodes) { for (const node of nodes) this.insertBefore(node, null); }
   prepend(...nodes) { for (const node of nodes.reverse()) this.insertBefore(node, this.children[0]); }
@@ -23,7 +24,7 @@ class Element {
     this.parentNode = null;
   }
   replaceWith(node) { this.parentNode.insertBefore(node, this); this.remove(); }
-  getBoundingClientRect() { return { top: 0, bottom: 1 }; }
+  getBoundingClientRect() { return { left: 0, top: 0, width: 1, height: 1, bottom: 1 }; }
   replaceChildren(...nodes) { this.children = nodes; this.textContent = ""; }
   setAttribute(key, value) { this.attributes[key] = value; }
   getAttribute(key) { return this.attributes[key] ?? null; }
@@ -31,19 +32,18 @@ class Element {
   setPointerCapture() {}
 }
 
-async function page(invoke, selectPath = () => null) {
+async function page(invoke, selectPath = () => null, prepare) {
   const root = fileURLToPath(new URL("../ui/", import.meta.url));
   const html = await readFile(resolve(root, "index.html"), "utf8");
   const elements = new Map([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => [m[1], new Element()]));
   for (const tag of html.matchAll(/<[^>]+\bid="([^"]+)"[^>]*>/g)) elements.get(tag[1]).hidden = /\bhidden\b/.test(tag[0]);
-  elements.get("tabs").children = [...html.matchAll(/data-resource="([^"]+)"/g)].map((m) => Object.assign(new Element(), { dataset: { resource: m[1] } }));
   const listeners = new Map(), calls = [], modules = new Map(), timers = [];
   const context = createContext({
     crypto: webcrypto,
     document: {
       body: new Element(), addEventListener() {},
       getElementById: (id) => { assert.ok(elements.has(id), `Missing HTML element ${id}`); return elements.get(id); },
-      createElement: () => new Element(), createElementNS: () => new Element(),
+      createElement: (tag) => new Element(tag), createElementNS: (tag) => new Element(tag),
       createTextNode: (text) => ({ textContent: text }),
     },
     window: { addEventListener() {}, __TAURI__: {
@@ -70,6 +70,7 @@ async function page(invoke, selectPath = () => null) {
     await module.link((specifier, parent) => load(resolve(dirname(parent.identifier), specifier)));
     return module;
   }
+  prepare?.(elements);
   await (await load(resolve(root, "app.js"))).evaluate();
   // Flush the app's asynchronous listener registration and initial refresh.
   for (let i = 0; i < 30; ++i) await Promise.resolve();
@@ -77,7 +78,6 @@ async function page(invoke, selectPath = () => null) {
   return {
     get, calls, timers,
     async flush() { for (const fn of timers.splice(0)) fn(); for (let i = 0; i < 40; i++) await Promise.resolve(); },
-    tab: async (resource) => get("tabs").children.find((b) => b.dataset.resource === resource).onclick(),
     emit: (payload) => listeners.get("orchestrator-event")({ payload }),
     refresh: () => get("refresh").onclick(),
   };
@@ -97,7 +97,9 @@ test("voice and typed input are shown once per stored message, even for identica
   await ui.refresh();
   const bubbles = ui.get("records").children;
   assert.deepEqual(bubbles.map((b) => b.dataset.role), ["user", "assistant", "assistant", "system", "tool"]);
-  assert.deepEqual(bubbles.map((b) => b.children[0].textContent), ["你 · #项目A · #发布", "Furica · 生成中", "Furica · 已打断", "系统", "工具"]);
+  assert.deepEqual(bubbles.map((b) => b.children[0].textContent), ["", "", "", "", ""]);
+  assert.deepEqual(bubbles.map((b) => b.children[0].dataset.state ?? ""), ["", "生成中", "已打断", "", ""]);
+  assert.ok(bubbles.every((b) => !/你|Furica|系统|工具|#|2026/.test(b.children[0].textContent)));
   assert.equal(bubbles[0].children[1].textContent, "<b>你好</b>");
   assert.equal(bubbles[1].children[1].textContent, "第一行\n第二行");
   ui.emit({ kind: "transcript", user: true, text: "口述内容", final_chunk: true });
@@ -109,7 +111,7 @@ test("voice and typed input are shown once per stored message, even for identica
   await ui.refresh();
   const repeated = ui.get("records").children.filter(row => row.children[1].textContent === "口述内容");
   assert.equal(repeated.length, 2);
-  assert.ok(repeated.every(row => row.dataset.role === "user" && row.children[0].textContent === "你"));
+  assert.ok(repeated.every(row => row.dataset.role === "user" && row.children[0].textContent === ""));
 });
 
 test("newest history opens first, older batches prepend, and new messages append without gaps", async () => {
@@ -131,35 +133,143 @@ test("newest history opens first, older batches prepend, and new messages append
   assert.equal(ui.get("record-scroll").onscroll(), undefined);
 });
 
-test("scrolling appends older tasks and preserves targeted steering, cancel and terminal controls", async () => {
-  let state = "Running";
-  const ui = await page((op, args) => {
-    if (op === "tasks") return Array.from({ length: args.offset ? 1 : 51 }, (_, i) => ({ task_id: `task-${args.offset + i}`, purpose: "reply", state }));
-    if (op === "task") return { task_id: args.task_id, state, result: { text: "reply" }, error: null };
+function bodies(ui) {
+  return ui.get("records").children.map((row) => row.children[1]?.textContent ?? "");
+}
+
+function messageReads(ui) {
+  return JSON.parse(JSON.stringify(ui.calls.filter((call) => call.operation === "messages").map((call) => call.args)));
+}
+
+// Readable rows have height; silent tool rows and the empty copy do not fill a 520px viewport by themselves.
+function measureHistory(elements, clientHeight = 520, rowHeight = 48) {
+  const viewport = elements.get("record-scroll");
+  const records = elements.get("records");
+  const pending = elements.get("pending-replies");
+  viewport.clientHeight = clientHeight;
+  const height = (nodes) => nodes.reduce((sum, row) => {
+    const name = String(row.className ?? "");
+    if (name.includes("message-silent")) return sum;
+    if (name.includes("empty-conversation")) return sum + 200;
+    return sum + rowHeight;
+  }, 0);
+  Object.defineProperty(viewport, "scrollHeight", {
+    configurable: true,
+    get() { return 30 + height(records.children) + height(pending.children); },
+  });
+}
+
+test("returning from settings shows messages that arrived while it was open", async () => {
+  const items = [{ id: "u", role: "User", content: { text: "之前的问题" } }];
+  const ui = await page((op) => {
+    if (op === "messages") return { items: items.slice(), total: items.length };
+    if (op === "configuration") return { workspace: "/workspace", speech: null };
     return null;
   });
-  await ui.tab("tasks");
-  assert.equal(ui.get("tasks-list").children.length, 50);
-  assert.equal(ui.get("tasks-list").children[0].dataset.id, "task-0");
-  await ui.get("tasks-list").children[0].onclick();
-  assert.equal(ui.get("task-result").textContent, "reply");
-  assert.equal(ui.get("task-cancel").disabled, false);
-  ui.get("steering-input").value = "change direction";
-  ui.get("steering-input").oninput();
-  await ui.get("steering").onsubmit(event());
-  assert.ok(ui.calls.some((c) => c.operation === "task_steering" && c.args.task_id === "task-0" && c.args.text === "change direction"));
-  await ui.get("task-cancel").onclick();
-  assert.ok(ui.calls.some((c) => c.operation === "task_cancel" && c.args.task_id === "task-0"));
-  state = "Completed";
-  await ui.refresh();
-  assert.equal(ui.get("task-cancel").disabled, true);
-  assert.equal(ui.get("steering-input").disabled, true);
-  await ui.get("tasks-list").onscroll();
-  assert.equal(ui.get("tasks-list").children.length, 51);
-  assert.equal(ui.get("tasks-list").children[50].dataset.id, "task-50");
-  assert.equal(ui.get("tasks-list").children[0].getAttribute("aria-current"), "true");
-  assert.equal(ui.get("tasks-list").onscroll(), undefined);
-  assert.ok(ui.calls.some((c) => c.operation === "tasks" && c.args.offset === 50));
+  const viewport = ui.get("record-scroll");
+  viewport.clientHeight = 200;
+  viewport.scrollHeight = 800;
+  viewport.scrollTop = 120;
+  ui.get("input").value = "未发送的草稿";
+  await ui.get("settings").onclick();
+  assert.equal(ui.get("conversation").hidden, true);
+  items.push({ id: "a", role: "Assistant", content: { text: "设置期间的回复" } });
+  ui.emit({ kind: "journal_changed" });
+  await ui.flush();
+  assert.equal(bodies(ui).includes("设置期间的回复"), false);
+  ui.get("config-close").onclick();
+  await ui.flush();
+  assert.equal(bodies(ui).includes("设置期间的回复"), true);
+  assert.equal(ui.get("input").value, "未发送的草稿");
+  assert.equal(viewport.scrollTop, 120);
+
+  await ui.get("settings").onclick();
+  ui.get("input").value = "第二份草稿";
+  viewport.scrollTop = 120;
+  items.push({ id: "b", role: "Assistant", content: { text: "主页返回的回复" } });
+  ui.emit({ kind: "journal_changed" });
+  await ui.flush();
+  assert.equal(bodies(ui).includes("主页返回的回复"), false);
+  await ui.get("home").onclick(event());
+  assert.equal(bodies(ui).includes("主页返回的回复"), true);
+  assert.equal(ui.get("input").value, "第二份草稿");
+  assert.equal(viewport.scrollTop, 120);
+});
+
+test("earlier readable history is loaded when the tail page cannot scroll", async () => {
+  const tool = (id) => ({ id, role: "Tool", content: { kind: "tool_result" } });
+  const user = (id, text) => ({ id, role: "User", content: { text } });
+  const buried = [
+    user("u", "更早的问题"),
+    { id: "a", role: "Assistant", content: { text: "更早的回复" } },
+    ...Array.from({ length: 55 }, (_, index) => tool(`t${index}`)),
+  ];
+  const buriedUi = await page((op, args) => op === "messages"
+    ? { items: buried.slice(args.offset, args.offset + args.limit), total: buried.length } : null, undefined, measureHistory);
+  assert.deepEqual(messageReads(buriedUi), [
+    { offset: 0, limit: 50 },
+    { offset: 7, limit: 50 },
+    { offset: 0, limit: 7 },
+  ]);
+  assert.equal(buriedUi.get("records").children.length, buried.length);
+  assert.equal(bodies(buriedUi).includes("更早的问题"), true);
+  assert.equal(bodies(buriedUi).includes("更早的回复"), true);
+  assert.equal(buriedUi.get("history-view").children.some((node) => node.className === "empty-conversation"), false);
+
+  const rows = [
+    ...Array.from({ length: 40 }, (_, index) => user(`early-${index}`, `early-${index}`)),
+    ...Array.from({ length: 20 }, (_, index) => user(`mid-${index}`, `mid-${index}`)),
+    ...Array.from({ length: 49 }, (_, index) => tool(`tool-${index}`)),
+    user("tail", "尾部可见"),
+  ];
+  const shortUi = await page((op, args) => op === "messages"
+    ? { items: rows.slice(args.offset, args.offset + args.limit), total: rows.length } : null, undefined, measureHistory);
+  const viewport = shortUi.get("record-scroll");
+  assert.deepEqual(messageReads(shortUi), [
+    { offset: 0, limit: 50 },
+    { offset: 60, limit: 50 },
+    { offset: 10, limit: 50 },
+  ]);
+  assert.equal(shortUi.get("records").children.length, 100);
+  assert.equal(bodies(shortUi).includes("early-0"), false);
+  assert.equal(bodies(shortUi).includes("early-10"), true);
+  assert.equal(bodies(shortUi).includes("尾部可见"), true);
+  assert.equal(viewport.scrollHeight - viewport.clientHeight > 1, true);
+  assert.equal(viewport.scrollTop, viewport.scrollHeight);
+  viewport.scrollTop = 120;
+  await shortUi.refresh();
+  assert.equal(viewport.scrollTop, 120);
+  assert.equal(bodies(shortUi).includes("early-0"), false);
+  assert.deepEqual(messageReads(shortUi).slice(-2), [
+    { offset: 60, limit: 50 },
+    { offset: 10, limit: 50 },
+  ]);
+
+  const silent = Array.from({ length: 60 }, (_, index) => tool(`silent-${index}`));
+  const silentUi = await page((op, args) => op === "messages"
+    ? { items: silent.slice(args.offset, args.offset + args.limit), total: silent.length } : null, undefined, measureHistory);
+  assert.deepEqual(messageReads(silentUi), [
+    { offset: 0, limit: 50 },
+    { offset: 10, limit: 50 },
+    { offset: 0, limit: 10 },
+  ]);
+  assert.equal(silentUi.get("records").children.length, silent.length);
+  assert.equal(silentUi.get("records").children.every((node) => String(node.className).includes("message-silent")), true);
+  const overlay = silentUi.get("history-view").children.find((node) => node.className === "empty-conversation");
+  assert.equal(overlay?.children[0].textContent, "你好，今天想做点什么？");
+  assert.equal(silentUi.get("records").children.some((node) => node.className === "empty-conversation"), false);
+  const before = messageReads(silentUi).length;
+  await silentUi.refresh();
+  assert.equal(messageReads(silentUi).length - before, 2);
+  silentUi.emit({ kind: "transcript", task_id: "live", stream_id: "live:0", user: false, text: "仍在生成", final_chunk: false });
+  await silentUi.refresh();
+  assert.equal(silentUi.get("pending-replies").children.length, 1);
+  assert.equal(silentUi.get("pending-replies").children[0].children[1].textContent, "仍在生成");
+  assert.equal(silentUi.get("history-view").children.some((node) => node.className === "empty-conversation"), false);
+  silent.push({ id: "live-row", role: "Assistant", source_message_id: "live:0", content: { text: "仍在生成" } });
+  await silentUi.refresh();
+  assert.equal(silentUi.get("pending-replies").children.length, 0);
+  assert.equal(bodies(silentUi).filter((text) => text === "仍在生成").length, 1);
 });
 
 test("pending input keeps interrupt and queries usable and preserves edited draft", async () => {
@@ -187,7 +297,8 @@ test("concurrent task previews stay separate and code-only errors stay readable"
   assert.equal(ui.get("pending-replies").children.length, 2);
   const [first, second] = ui.get("pending-replies").children;
   assert.equal(first.dataset.role, "assistant");
-  assert.equal(first.children[0].textContent, "Furica");
+  assert.equal(first.children[0].textContent, "");
+  assert.equal(first.children[0].dataset.state, undefined);
   assert.equal(first.children[1].textContent, "one finished");
   assert.equal(second.children[1].textContent, "two");
   ui.emit({ kind: "error", code: "reply_failed" });
@@ -204,6 +315,7 @@ test("history takes over the streaming bubble by round ID and ignores delayed ev
   await ui.refresh();
   assert.equal(ui.get("records").children[0], bubble);
   assert.equal(bubble.children[1].textContent, "Hello");
+  assert.equal(bubble.children[1].children.length, 0);
   ui.emit(delta);
   ui.emit({...delta, message_id: "m1", snapshot: true, final_chunk: true});
   assert.equal(ui.get("pending-replies").children.length, 0);
@@ -221,7 +333,8 @@ test("a truncated text snapshot replaces streamed deltas", async () => {
   ui.emit({ ...reply, text: "first " });
   ui.emit({ ...reply, text: "first part", snapshot: true });
   const [label, body] = ui.get("pending-replies").children[0].children;
-  assert.equal(label.textContent, "Furica · 生成中");
+  assert.equal(label.textContent, "");
+  assert.equal(label.dataset.state, "生成中");
   assert.equal(body.textContent, "first part");
 });
 
@@ -450,37 +563,6 @@ test("system path selection saves absolute paths, preserves drafts on cancel/err
   assert.match(ui.get("config-json-feedback").textContent, /请通过系统选择器填写本地路径/);
 });
 
-test("reply shortcut changes only reply, follows default, and restores active selection after rejection", async () => {
-  let rejectSave = false;
-  let saved = { workspace: "/workspace", speech: { stt: null, tts: null }, models: {
-    providers: [{ id: "p", name: "Provider", models: [{ id: "general" }, { id: "fast" }] }],
-    default: { provider: "p", model: "general" }, overrides: { route: { provider: "p", model: "fast" }, summary: { provider: "p", model: "general" } },
-  } };
-  const ui = await page((op, args) => {
-    if (op === "configuration" || op === "configuration_active") return JSON.parse(JSON.stringify(saved));
-    if (op === "configuration_save") {
-      if (rejectSave) throw new Error("model unavailable");
-      saved = JSON.parse(JSON.stringify(args.configuration));
-    }
-    return null;
-  });
-  const original = JSON.parse(JSON.stringify(saved));
-  ui.get("reply-model").value = JSON.stringify(["p", "fast"]);
-  await ui.get("reply-model").onchange();
-  assert.deepEqual(saved, { ...original, models: { ...original.models, overrides: { ...original.models.overrides, reply: { provider: "p", model: "fast" } } } });
-  assert.equal(ui.get("reply-model").value, JSON.stringify(["p", "fast"]));
-  rejectSave = true;
-  ui.get("reply-model").value = "";
-  await ui.get("reply-model").onchange();
-  assert.equal(ui.get("reply-model").value, JSON.stringify(["p", "fast"]));
-  assert.match(ui.get("error").textContent, /model unavailable/);
-  rejectSave = false;
-  ui.get("reply-model").value = "";
-  await ui.get("reply-model").onchange();
-  assert.deepEqual(saved, original);
-  assert.equal(ui.get("reply-model").value, "");
-});
-
 test("voice presentation follows confirmed channel, preserves draft, and recovers after channel loss", async () => {
   let channel = null, rejectStart = true;
   const ui = await page((op) => {
@@ -489,25 +571,29 @@ test("voice presentation follows confirmed channel, preserves draft, and recover
     if (op === "voice_stop") channel = null;
     return null;
   });
+  const voice = ui.get("voice");
+  voice.getBoundingClientRect = () => ({ left: 600, top: 300, width: 88, height: 88 });
   ui.get("input").value = "unfinished draft";
-  await ui.get("voice").onclick();
-  assert.equal(ui.get("text-entry").hidden, false);
-  assert.equal(ui.get("voice-edge").hidden, true);
+  await voice.onclick();
+  assert.equal(voice.getAttribute("aria-pressed"), "false");
+  assert.equal(ui.get("voice-panel").hidden, true);
+  assert.equal(ui.get("voice-bloom").style.left, undefined);
   rejectStart = false;
-  await ui.get("voice").onclick();
-  assert.equal(ui.get("text-entry").hidden, true);
+  await voice.onclick();
+  assert.equal(voice.getAttribute("aria-pressed"), "true");
+  assert.equal(ui.get("voice-bloom").style.left, "644px");
+  assert.equal(ui.get("voice-bloom").style.top, "344px");
   assert.equal(ui.get("voice-panel").hidden, false);
-  assert.equal(ui.get("voice-edge").hidden, false);
-  assert.equal(ui.get("send").disabled, true);
-  await ui.get("composer").onsubmit(event());
-  assert.ok(!ui.calls.some((c) => c.operation === "input"));
-  await ui.get("voice").onclick();
   assert.equal(ui.get("text-entry").hidden, false);
   assert.equal(ui.get("input").value, "unfinished draft");
-  await ui.get("voice").onclick();
+  await voice.onclick();
+  assert.equal(voice.getAttribute("aria-pressed"), "false");
+  assert.equal(ui.get("input").value, "unfinished draft");
+  await voice.onclick();
   channel = null;
-  await ui.refresh();
-  assert.equal(ui.get("voice-edge").hidden, true);
+  ui.emit({ kind: "voice_closed" });
+  await ui.flush();
+  assert.equal(voice.getAttribute("aria-pressed"), "false");
   assert.equal(ui.get("voice-panel").hidden, true);
   assert.equal(ui.get("input").value, "unfinished draft");
 });
@@ -710,42 +796,7 @@ test("manual agents preserve local configurations and accept identical names, pr
   assert.equal(saved.acp_fallbacks, undefined);
 });
 
-test("Agent details are fetched on demand for the selected invocation and cleared on collapse", async () => {
-  const row = { id: "run-one", agent_id: "worker", tags: ["发布"], sessionId: "remote-a", state: "completed" };
-  let loads = 0;
-  const ui = await page((op, args) => {
-    if (op === "runs") return { items: [row], total: 1 };
-    if (op === "agent_history") {
-      assert.equal(args.run_id, "run-one");
-      return [
-        { sessionUpdate: "agent_message_chunk", messageId: "message-one", content: { type: "text", text: "from agent " } },
-        { sessionUpdate: "agent_message_chunk", messageId: "message-one", content: { type: "text", text: String(++loads) } },
-        { sessionUpdate: "tool_call_update", status: "completed" },
-      ];
-    }
-  });
-  await ui.tab("runs");
-  await ui.refresh();
-  const [header, metadata, button, details, raw] = ui.get("records").children[0].children;
-  assert.match(header.textContent, /#发布/);
-  assert.equal(metadata.children[0].textContent, "已完成");
-  assert.match(raw.children[1].textContent, /remote-a/);
-  assert.equal(loads, 0);
-  await button.onclick();
-  assert.equal(details.children[0].children[1].textContent, "from agent 1");
-  assert.equal(details.children[1].children[0].textContent, "Agent 事件详情");
-  row.updated_at_ms = 1796500000000;
-  await ui.refresh();
-  assert.equal(ui.get("records").children[0].children[3], details);
-  assert.equal(details.hidden, false);
-  await button.onclick();
-  assert.equal(details.hidden, true);
-  assert.equal(details.children.length, 0);
-  await button.onclick();
-  assert.equal(details.children[0].children[1].textContent, "from agent 2");
-});
-
-test("stored replies preserve literal text, code, and expandable structured parts", async () => {
+test("stored replies preserve literal text and code without tool or execution diagnostics", async () => {
   const items = [{
     role: "Assistant", state: "Complete", content: { kind: "assistant", parts: [
       { Text: "示例\n\n```html\n" }, { Text: "<em>文字</em>\n```\n\n结束" },
@@ -757,40 +808,36 @@ test("stored replies preserve literal text, code, and expandable structured part
   const ui = await page(op => op === "messages" ? { items, total: items.length } : null);
   await ui.refresh();
   const [reply, interrupted] = ui.get("records").children;
-  const [intro, code, ending, tool, summary] = reply.children[1].children;
+  const [intro, code, ending] = reply.children[1].children;
+  assert.equal(reply.children[1].children.length, 3);
   assert.equal(intro.textContent, "示例");
   assert.equal(code.children[0].textContent, "<em>文字</em>");
   assert.equal(ending.textContent, "结束");
-  assert.equal(tool.children[0].textContent, "调用工具 · lookup");
-  assert.match(tool.children[1].textContent, /"id": 0/);
-  assert.equal(summary.children[1].textContent, "核对结果");
   assert.equal(interrupted.children[1].textContent, items[1].content.text);
+  const shown = reply.children[1].children.map((node) => node.textContent).join("\n");
+  assert.equal(shown.includes("lookup"), false);
+  assert.equal(shown.includes("核对结果"), false);
 });
 
-test("tool records keep the last successful read and preserve expanded diagnostics on refresh", async () => {
-  let unavailable = false;
-  const tool = { id: "call-1", title: "查找文件", name: "search", state: "Running", input: false, output: null };
-  const ui = await page(op => {
-    if (op !== "tool-calls") return null;
-    if (unavailable) throw new Error("temporarily unavailable");
-    return { items: [tool], total: 1 };
-  });
-  await ui.tab("tool-calls");
-  const [article] = ui.get("records").children;
-  const [heading, metadata, input] = article.children;
-  assert.equal(heading.textContent, "查找文件");
-  assert.equal(metadata.children[0].textContent, "执行中");
-  assert.equal(input.children[1].textContent, "false");
-  input.open = true;
-  unavailable = true;
+test("internal rows keep page indexes and do not show tool or execution text", async () => {
+  const items = [
+    { id: 0, role: "User", content: { text: "0" } },
+    { id: "tool", role: "Tool", content: { kind: "tool_result", tool_call_id: "hidden-call" } },
+    { id: "context", role: "System", content: { kind: "execution_context", blocks: { interrupted_speech: true, detail: "trace" } } },
+    { id: 1, role: "Assistant", state: "Complete", content: { text: "1" } },
+  ];
+  const ui = await page(op => op === "messages" ? { items, total: items.length } : null);
   await ui.refresh();
-  assert.match(ui.get("workspace-feedback").textContent, /无法读取工具调用/);
-  assert.equal(ui.get("records").children[0], article);
-  unavailable = false; tool.state = "Completed"; tool.output = 0;
-  await ui.refresh();
-  assert.equal(ui.get("workspace-feedback").textContent, "");
-  assert.equal(article.children[2].open, true);
-  assert.equal(article.children[3].children[1].textContent, "0");
+  const rows = ui.get("records").children;
+  assert.equal(rows.length, 4);
+  assert.equal(rows[0].children[1].textContent, "0");
+  assert.equal(rows[1].className, "message message-silent");
+  assert.equal(rows[1].textContent, "");
+  assert.equal(rows[1].children.length, 0);
+  assert.equal(rows[2].className, "message message-silent");
+  assert.equal(rows[3].children[1].textContent, "1");
+  const visible = [rows[0], rows[3]].map((row) => row.children[1].textContent).join("");
+  assert.equal(visible.includes("hidden-call") || visible.includes("trace"), false);
 });
 
 test("Router changes coalesce, stream fragments do not refresh, and output appears once after resync", async () => {
@@ -1011,21 +1058,56 @@ test("Registry network failure allows retry and preserves the existing manual dr
   assert.equal(labelControl(ui.get("acp-manual"), "Agent 名称").value, "existing");
 });
 
-test("Agent calls show literal errors and replies even for end_turn without requesting remote history", async () => {
-  const error = "session/new (-32000): <sign in required>";
-  const reply = "Warning: model metadata not found\n\nmodel is not supported";
-  const items = [
-    {id:"a", agent_id:"codex", state:"interrupted", error},
-    {id:"b", agent_id:"codex", sessionId:"old", state:"completed", stop_reason:"end_turn", agent_reply:reply},
-  ];
-  const ui = await page(op => op === "runs" ? {items,total:2} : null);
-  await ui.tab("runs");
-  const [first,second] = ui.get("records").children;
-  const has = (root, text) => Boolean(findElement(root, e => e.textContent === text));
-  assert.ok(has(first, error));
-  assert.ok(has(second, "轮次结束"));
-  assert.ok(has(second, "停止原因 · end_turn"));
-  assert.ok(has(second, reply));
-  assert.ok(!has(second, "调用错误"));
-  assert.ok(!ui.calls.some(c => c.operation === "agent_history"));
+test("the conversation is the only non-settings surface and does not query removed pages", async () => {
+  const root = fileURLToPath(new URL("../ui/", import.meta.url));
+  const html = await readFile(resolve(root, "index.html"), "utf8");
+  const css = await readFile(resolve(root, "style.css"), "utf8");
+  async function files(dir) {
+    const found = [];
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const path = resolve(dir, entry.name);
+      if (entry.isDirectory()) found.push(...await files(path));
+      else found.push(path);
+    }
+    return found;
+  }
+  const sources = (await files(root)).filter((path) => /\.(js|css|html)$/.test(path));
+  const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]));
+  for (const path of sources) {
+    if (!path.endsWith(".js")) continue;
+    for (const id of readFileSync(path, "utf8").matchAll(/\.id = "([^"]+)"/g)) ids.add(id[1]);
+  }
+  for (const id of css.matchAll(/#([a-zA-Z][\w-]*)/g)) {
+    if (/^[0-9a-fA-F]{3,8}$/.test(id[1])) continue;
+    assert.ok(ids.has(id[1]), `#${id[1]} is not defined in HTML or scripts`);
+  }
+  for (const token of ["more-menu", "data-resource", "tasks-view", "task-detail", "reply-model", "id=\"steering\"", "tool-calls", "menu-toggle", "id=\"tabs\""]) {
+    assert.equal(html.includes(token), false, token);
+    assert.equal(css.includes(token), false, token);
+  }
+  assert.equal(sources.some((path) => path.endsWith("/application/tasks.js")), false);
+  const source = sources.map((path) => readFileSync(path, "utf8")).join("\n");
+  for (const token of ["agent_history", "task_cancel", "task_steering", "task_forget", "\"runs\"", "\"tool-calls\"", "\"tasks\"", "refreshReplyModel", "reply-model"]) {
+    assert.equal(source.includes(token), false, token);
+  }
+  const ui = await page((op) => op === "configuration" || op === "configuration_active" ? { workspace: "/workspace", speech: null } : null);
+  const removed = new Set(["tasks", "task", "runs", "tool-calls", "agent_history", "task_cancel", "task_steering", "task_forget", "configuration_active"]);
+  assert.equal(ui.calls.some((call) => removed.has(call.operation)), false);
+  ui.emit({ kind: "task_state", task_id: "t", state: "Running" });
+  ui.emit({ kind: "journal_changed" });
+  ui.emit({ kind: "task_state", task_id: "t", state: "Completed" });
+  await ui.flush();
+  assert.equal(ui.calls.some((call) => removed.has(call.operation)), false);
+  assert.ok(ui.calls.some((call) => call.operation === "messages"));
+  assert.ok(ui.calls.some((call) => call.operation === "pending_questions"));
+  await ui.get("settings").onclick();
+  assert.equal(ui.get("configuration").hidden, false);
+  assert.equal(ui.get("conversation").hidden, true);
+  assert.equal(ui.get("workspace").dataset.view, "settings");
+  ui.get("config-close").onclick();
+  assert.equal(ui.get("conversation").hidden, false);
+  assert.equal(ui.get("configuration").hidden, true);
+  assert.equal(ui.get("workspace").dataset.view, "conversation");
+  await ui.get("config-active").onclick();
+  assert.ok(ui.calls.some((call) => call.operation === "configuration_active"));
 });

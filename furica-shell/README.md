@@ -17,7 +17,7 @@ npm run build
 
 构建产物位于工作区 `target/release/bundle/macos/Furica.app`。
 应用默认使用 macOS Application Support 下 Tauri 为 `app.furica.desktop` 分配的数据目录。
-首次启动自动初始化不带推理能力的配置，可以先浏览主对话历史，再在“配置”中启用能力。
+首次启动自动初始化不带推理能力的配置，可以先浏览主对话历史，再在“设置”中启用能力。
 默认工作区为该数据目录的 `workspace`；`system-prompt.toml` 首次复制 Orchestrator 提示词示例，
 后续不覆盖，手动编辑后点击“重新加载”。
 
@@ -35,26 +35,22 @@ FURICA_DATA_DIR=/absolute/path/to/new-data FURICA_INITIAL_CONFIG=/absolute/path/
 
 ## 当前交互
 
-- 对话是主视觉区，默认展示全局对话历史；执行任务、Agent 调用记录和主模型工具调用收纳于“更多”。
-- 底部输入区右侧提供语音切换、业务回复模型选择和发送。快捷选择仅更新 `models.overrides.reply`，可恢复跟随默认模型，不改变其他用途选择。
-- 持续语音开启成功后，输入区切为聆听状态栏，窗口边缘出现流动光效；切回键盘或语音通道关闭后恢复原草稿。系统要求减少动态效果时，边缘保持静态。
+- 单一对话流展示全局历史，并在原消息内更新实时回复。没有可读消息时，问候与输入框居中；开始对话后，输入框悬浮在底部。
+- 语音开关独立于文本框。开启后，按钮缩小，光效从按钮扩散至背景，文本框展开，收音期间仍可编辑和发送文字。关闭语音保留草稿。系统要求减少动态效果时，背景与波形保持静态。
 - 聆听栏的“按住暂停收音”支持鼠标、触控及空格／Enter 键。按住时丢弃暂停期间新采集的音频，保留暂停前待上传的 PCM，并保持通道、心跳、播放和 Orchestrator 中尚未提交的语音段；松开、失焦或页面隐藏后恢复。暂停期间不上传静音帧，因此不会累积 VAD 停顿时间；此前已采集的音频仍可继续处理。
-- 右上角进入设置，左侧目录只负责滚动到右侧连续配置区的目标位置；底部统一保存并应用。
+- 右上角进入设置，左侧目录只负责滚动到右侧连续配置区的目标位置；底部统一保存并应用。返回后回到同一对话。模型选择保留在设置中。
 - 工作区、SenseVoice 模型与词表、手动添加的 ACP 程序均通过系统选择器指定。点击「保存并应用」后生效。
 - 「运行配置 → ACP Agent」提供「官方目录」和「手动添加」。官方目录按需读取 [ACP Registry](https://agentclientprotocol.com/registry)，按目录 ID 显示接入状态和可用更新。手动添加时填写名称、选择程序并设置参数，相同配置可以重复添加。
 - 用「设为默认」指定首选 Agent。无法连接时自动切换到备用项。认证拒绝、任务及工具错误由当前 Agent 报告。所有 Agent 共用生效工作区。
 - 目录版本保存在数据目录的 `acp-agents/<id>/<version>`。优先使用匹配当前 macOS 架构的二进制包。npm 包需要本机 Node.js 和 npm，Python 包由 uvx 在首次启动时下载。删除配置会保留下载文件。
-- 只读浏览全局消息历史，输入由 Orchestrator 按标签调度。
-- 对话、Agent 调用记录、工具调用默认定位到最新记录；向上滚动会按批补入更早的记录。
-- 独立的“执行任务”页查询 Orchestrator 全局任务，包含标签判别、回复、识别和合成；最新任务在上，向下滚动继续加载。
-- 查看任务公开结果或错误；对执行中的目标任务取消或提交 Steering 补充指令。终态和缓存淘汰后仍可查询持久化记录，控制结果以 Orchestrator 为准。
-- 键盘与语音转写共用对话中的用户消息；流式回复在原气泡内更新并衔接历史记录。支持全局打断回复；⌘ Enter 发送，系统应用菜单支持退出。输入等待期间仍可查询和打断，继续编辑的新草稿不会被前一次发送清空。
+- 只读浏览全局消息历史，向上滚动会按批补入更早的记录，分页索引与记录一一对应。输入由 Orchestrator 按标签调度。对话只呈现用户与 Furica 的可读文字。
+- 键盘与语音转写共用对话中的用户消息；流式回复在原气泡内更新并衔接历史记录，同一轮迟到片段不会再次出现。消息头默认隐藏，鼠标悬停该条消息时只显示本地时间。支持全局打断回复；⌘ Enter 发送，系统应用菜单支持退出。输入等待期间仍可查询和打断，继续编辑的新草稿不会被前一次发送清空。
 - 持续语音开关；权限在用户开启语音时请求，不在启动时采集。
 - 保存配置并应用、重新加载、查看已生效配置。配置切换允许中断当前工作。
 
-Router 将权限请求和需要用户补充的信息交给 [Agent 问答界面](ui/application/questions.js)。界面按运行 ID 和问题 ID 提交答复，收到状态变更或重新同步事件时更新问题列表。
+权限请求和需要补充的信息显示在对话输入区上方，只在有待答复项时出现。界面按运行 ID 和问题 ID 提交明确答复，不自动授权；收到状态变更或重新同步事件时更新问题列表。见 [确认卡片](ui/application/questions.js)。
 
-Agent 调用记录展示实际 Agent、任务标签、`sessionId`、调用错误、停止原因和已保存的回复原文。ACP 的 `end_turn` 显示为「轮次结束」。展开详情时通过 ACP 读取，收起后释放详情。普通输入的标签集合与 main 一致时插队，其余输入按到达顺序执行。任务页向 main 提交的补充指令使用相同的标签判别和排队规则。
+普通输入的标签集合与 main 一致时插队，其余输入按到达顺序执行。
 本阶段使用单窗口与系统默认设备；不提供托盘、全局快捷键、系统通知、设备选择或自动恢复语音。
 应用未签名或公证；分发签名由部署环境配置。
 
@@ -81,7 +77,7 @@ AVAudioPlayerNode 使用 `.dataPlayedBack` 回调，按条目与 content_index �
 ## 组织与对象
 
 `src-tauri/src/application` 按历史查询、任务操作、配置、语音和生命周期拆分用例，
-`src-tauri/src/platform/macos` 封装平台音频与系统文件选择器。`ui/application` 组织历史、任务和配置交互，
+`src-tauri/src/platform/macos` 封装平台音频与系统文件选择器。`ui/application` 组织历史、确认和配置交互，
 `ui/infrastructure` 接入 Tauri IPC 与 DOM；`ui/app.js` 协调页面与实时事件。
 不新增业务领域模型或业务 DTO，复用 OrchestratorConfig、Message、TaskSnapshot、PlaybackChunk、
 PlaybackPosition 和既有 Orchestrator JSON 查询契约。资源对象沿用 ShellState 与 MacAudio：
@@ -89,7 +85,7 @@ PlaybackPosition 和既有 Orchestrator JSON 查询契约。资源对象沿用 S
 - ShellState 持有 Orchestrator、语音任务、生命周期取消信号及资源操作锁。只有语音设备、配置替换和退出共用此锁；输入、查询、打断与任务控制的并发由 Orchestrator 管理。
 - MacAudio 持有 macOS 音频资源；Rust 以 RAII 入口保证退出时清理，Swift 封装系统 API。
 
-消息与任务详情由 Orchestrator application 投影并交给页面。
+消息由 Orchestrator application 投影并交给页面。
 Native FFI 只同步复制缓冲区和既有播放位置字段，不持有 Rust 指针或将音频交给 WebView。
 
 ## 验证
@@ -104,7 +100,7 @@ npm test --prefix furica-shell
 
 麦克风授权、扬声器回声消除效果、真实模型/STT/TTS、设备切换和休眠需要在实际设备上验收。
 
-Shell 自动验证覆盖 IPC 任务查询、公开结果投影、持久化回退、分页校验、退出拒绝接入、查询与打断不等待设备锁，以及界面定向操作、输入等待期间的交互、草稿保留和并发预览。界面测试使用 Node 内置 VM 模块和轻量 DOM 夹具，不替代 WebView 或真实设备验收。
+Shell 自动验证覆盖 IPC 任务查询、公开结果投影、持久化回退、分页校验、退出拒绝接入、查询与打断不等待设备锁。界面测试覆盖文字与语音输入、流式回复、设置、确认卡片，以及输入等待期间的草稿保留。界面测试使用 Node 内置 VM 模块和轻量 DOM 夹具，不替代 WebView 或真实设备验收。
 
 离线打包时如 ort-sys 未定位到已安装的 ONNX Runtime，可设置 `ORT_LIB_LOCATION`
 指向其 `lib` 目录；本次打包复用了本机现有静态库。
@@ -112,7 +108,7 @@ Shell 自动验证覆盖 IPC 任务查询、公开结果投影、持久化回退
 实现参考：[Tauri command](https://v2.tauri.app/develop/calling-rust/)、
 [macOS Voice Processing](https://developer.apple.com/documentation/avfaudio/avaudioionode/setvoiceprocessingenabled(_:))。
 
-正常交互无需选择话题：文本与语音输入统一交给 Orchestrator Router。历史使用全局连续滚动列表，用户可以直接浏览消息和 ACP 执行记录。
+正常交互无需选择话题：文本与语音输入统一交给 Orchestrator Router。历史使用全局连续滚动列表，用户可以直接浏览消息。
 
 ## 配置校验
 

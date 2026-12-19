@@ -30,7 +30,7 @@
 
 | 规则 | 所属图 |
 | --- | --- |
-| 用户交互、持续语音、暂停收音、回复模型快捷选择 | [Shell UI](furica-shell/ui/app.mmd) |
+| 用户交互、持续语音与暂停收音 | [Shell UI](furica-shell/ui/app.mmd) |
 | 配置表单、草稿、字段错误与路径选择 | [Shell 设置](furica-shell/ui/application/configuration.mmd) |
 | 设备采集、真实播放与代次过滤 | [Shell 语音包装](furica-shell/application/voice.mmd) |
 | Router 统一分发 | [Router](furica-orchestrator/router.mmd) |

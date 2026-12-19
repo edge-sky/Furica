@@ -3,6 +3,6 @@
 %% 依据：furica-shell/ui/app.js; furica-shell/ui/index.html; furica-shell/ui/infrastructure/orchestrator.js
 flowchart LR
     user["用户"]:::external <--> page["app"]
-    page <-->|输入与事件| ipc["infrastructure"]:::external
-    page <-->|对话、任务、问答与设置| application["application"]:::external
+    page <-->|文字、语音与事件| ipc["infrastructure"]:::external
+    page <-->|对话、确认与设置| application["application"]:::external
     classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4

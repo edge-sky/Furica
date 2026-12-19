@@ -1,20 +1,23 @@
 %% 范围：Shell UI 应用用例。
 %% 上层：../flow.mmd
-%% 依据：furica-shell/ui/application/configuration.js; furica-shell/ui/application/history.js; furica-shell/ui/application/tasks.js; furica-shell/ui/application/questions.js
+%% 依据：furica-shell/ui/application/configuration.js; furica-shell/ui/application/history.js; furica-shell/ui/application/history-records.js; furica-shell/ui/application/live-replies.js; furica-shell/ui/application/questions.js
 %% 下钻：configuration.mmd
 flowchart LR
     page["外部：页面协调"]:::external
-    configuration["configuration<br/>配置草稿、表单与保存"]
-    history["history<br/>只读历史查询与展示"]
-    tasks["tasks<br/>执行任务查询与控制"]
+    configuration["configuration<br/>配置草稿与保存"]
+    history["history<br/>对话历史"]
+    replies["live-replies<br/>实时回复"]
+    questions["questions<br/>待答复确认"]
     infrastructure["外部：UI 基础设施"]:::external
     presets["外部：供应商预设"]:::external
     mapping["外部：ACP 来源与版本映射"]:::external
-    configuration & history --> mapping
     page <-->|"设置操作与状态"| configuration
     page <-->|"历史操作与结果"| history
-    page <-->|"任务操作与状态"| tasks
-    configuration -->|"初始化新建草稿"| presets
-    page <-->|提问与答复| questions["questions"]
-    configuration & history & tasks & questions <-->|"查询、命令与返回值"| infrastructure
-    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;
+    page <-->|"回复片段"| replies
+    page <-->|"提问与答复"| questions
+    history -->|"接替已保存回复"| replies
+    configuration --> presets
+    configuration --> mapping
+    replies -->|页面节点| infrastructure
+    configuration & history & questions <-->|"查询、命令与返回值"| infrastructure
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4

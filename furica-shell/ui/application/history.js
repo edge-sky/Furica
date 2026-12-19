@@ -6,16 +6,53 @@ import { finishedReplies, removeReplies } from "./live-replies.js";
 
 const pageSize = 50;
 let first = null, end = 0, version = 0, wantOlder = false;
+let quietOverlay = null;
 
-function emptyRecords(title, description) {
-  const empty = document.createElement("div"), heading = document.createElement("strong"), note = document.createElement("p");
+const emptyGreeting = "你好，今天想做点什么？";
+
+function conversationPlaceholder(title) {
+  const empty = document.createElement("div"), heading = document.createElement("p");
   empty.className = "empty-conversation";
-  heading.textContent = title; note.textContent = description;
-  empty.append(heading, note); $("records").replaceChildren(empty);
+  heading.className = "greeting";
+  heading.textContent = title;
+  empty.append(heading);
+  return empty;
 }
+
+function emptyRecords(title) {
+  $("records").replaceChildren(conversationPlaceholder(title));
+}
+
+function rendered(record) {
+  const node = renderRecord(record);
+  node.recordSnapshot = JSON.stringify(record);
+  return node;
+}
+
+function isReadableMessage(node) {
+  const name = String(node.className ?? "");
+  return name.split(/\s+/).includes("message") && !name.split(/\s+/).includes("message-silent");
+}
+
+// Silent rows stay in #records so absolute offsets remain aligned. The empty
+// copy is a sibling, and it stays out of the way of a live reply.
+function syncQuietOverlay(list) {
+  const quiet = first === 0 && end > 0 && !$("pending-replies").children.length && ![...list.children].some(isReadableMessage);
+  if (!quiet) {
+    quietOverlay?.remove();
+    quietOverlay = null;
+    return;
+  }
+  if (quietOverlay?.parentNode) return;
+  quietOverlay = conversationPlaceholder(emptyGreeting);
+  $("history-view").append(quietOverlay);
+}
+
 export function resetRecords() {
   ++version;
   first = null; end = 0; wantOlder = false;
+  quietOverlay?.remove();
+  quietOverlay = null;
   $("records").replaceChildren();
   $("latest-record").hidden = true;
 }
@@ -31,11 +68,11 @@ export function requestOlderRecords() {
   return true;
 }
 
-export async function refreshRecords(resource) {
+export async function refreshRecords() {
   const current = version, list = $("records");
-  const viewport = $("record-scroll"), settled = resource === "messages" ? finishedReplies() : [];
+  const viewport = $("record-scroll"), settled = finishedReplies();
   const extend = wantOlder;
-  const read = (offset, limit) => call(resource, { offset, limit });
+  const read = (offset, limit) => call("messages", { offset, limit });
   // Global history is in insertion order. Read the recent end first and
   // keep absolute offsets for older rows, independent of arriving messages.
   let offset = Math.max(first ?? 0, end - pageSize);
@@ -63,7 +100,7 @@ export async function refreshRecords(resource) {
     next += page.items.length;
   }
 
-  // Older runs and tool records can change while the user reads them.
+  // Refresh the batch on screen. Message state can change while it is being read.
   const visible = start + firstVisibleIndex(list, viewport);
   if (!restart && visible < offset) {
     const visiblePage = await read(visible, Math.min(pageSize, offset - visible));
@@ -79,36 +116,45 @@ export async function refreshRecords(resource) {
 
   updateScrollList(list, () => {
     if (restart || end === 0 && next > 0) list.replaceChildren();
-    if (!next && !list.children.length) {
-      const empty = {
-        messages: ["与 Furica 开始对话", "在下方输入或说出你想做的事。"],
-        runs: ["还没有 Agent 调用", "Furica 委托 Agent 执行任务后，调用记录会显示在这里。"],
-        "tool-calls": ["还没有工具调用", "Furica 或 Agent 调用工具后，记录会显示在这里。"],
-      };
-      emptyRecords(...empty[resource]);
-    }
+    if (!next && !list.children.length) emptyRecords(emptyGreeting);
     for (const range of ranges) {
+      // One child per record, including rows without readable text, so offsets stay aligned.
       range.items.forEach((record, i) => {
         const old = list.children[range.offset + i - start];
         const snapshot = JSON.stringify(record);
         if (old?.recordSnapshot === snapshot) return;
-        const node = renderRecord(resource, record, old);
+        const node = renderRecord(record, old);
         node.recordSnapshot = snapshot;
         if (!old) list.append(node);
         else if (old !== node) old.replaceWith(node);
       });
     }
-    if (older.length) {
-      list.prepend(...older.map(record => {
-        const node = renderRecord(resource, record);
-        node.recordSnapshot = JSON.stringify(record);
-        return node;
-      }));
-    }
+    if (older.length) list.prepend(...older.map(rendered));
     removeReplies(settled);
   }, true, viewport);
   first = start - older.length; end = next;
   if (extend) wantOlder = false;
   if (restart) viewport.scrollTop = viewport.scrollHeight;
+  await fillUntilScrollable(list, viewport, current);
+  if (version !== current) return;
+  syncQuietOverlay(list);
   updateLatestControl();
+}
+
+// Zero-height rows can use up a page while leaving nothing to scroll, which
+// blocks the older-page request. Walk backward until the viewport can move
+// or the journal start is on screen. A hidden or unmeasured viewport keeps
+// ordinary paging; each step moves `first` and stops if a page does not advance.
+async function fillUntilScrollable(list, viewport, current) {
+  if (viewport.clientHeight <= 0) return;
+  for (let guard = 0; first > 0 && viewport.scrollHeight - viewport.clientHeight <= 1; guard += 1) {
+    if (guard >= 100 || version !== current) return;
+    const count = Math.min(pageSize, first);
+    const page = await call("messages", { offset: first - count, limit: count });
+    if (version !== current) return;
+    const items = page?.items ?? [];
+    if (items.length !== count) return;
+    updateScrollList(list, () => { list.prepend(...items.map(rendered)); }, true, viewport);
+    first -= count;
+  }
 }

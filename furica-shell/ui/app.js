@@ -3,10 +3,9 @@ import { $ } from "./infrastructure/dom.js";
 import { resetRecords, requestOlderRecords, updateLatestControl, refreshRecords } from "./application/history.js";
 import { appendReply, finishReply, clearReplies } from "./application/live-replies.js";
 import { refreshQuestions } from "./application/questions.js";
-import { initTasks, refreshTasks, taskControls, requestMoreTasks } from "./application/tasks.js";
-import { initConfiguration, refreshReplyModel, replyModelControls } from "./application/configuration.js";
+import { initConfiguration } from "./application/configuration.js";
 
-let resource = "messages", health = {}, busy = false, sending = false;
+let health = {}, busy = false, sending = false;
 let refreshTimer, refreshPromise, refreshAgain = false;
 let pauseHeld = false, paused = false, pausePointer = null;
 let pauseRequest = Promise.resolve();
@@ -15,12 +14,6 @@ let pauseRevision = 0;
 let outputGeneration = 0;
 const fail = (error) => { $("error").textContent = error?.message ?? String(error); $("error").hidden = false; };
 const clearError = () => { $("error").hidden = true; };
-const pages = {
-  messages: ["对话", "正在读取对话…", "无法读取对话。"],
-  tasks: ["执行任务", "正在读取任务…", "无法读取任务。"],
-  runs: ["Agent 调用", "正在读取 Agent 调用…", "无法读取 Agent 调用。"],
-  "tool-calls": ["工具调用", "正在读取工具调用…", "无法读取工具调用。"],
-};
 const sendShortcut = /Mac|iPhone|iPad/.test(window.navigator?.platform ?? "") ? "⌘ + Enter 发送" : "Ctrl + Enter 发送";
 
 function workspaceFeedback(text) {
@@ -31,29 +24,30 @@ function workspaceFeedback(text) {
 function controls() {
   const voice = Boolean(health.voice_channel_id);
   if (!voice) { pauseHeld = false; paused = false; pausePointer = null; }
-  $("send").disabled = busy || sending || voice || !health.ready || !health.text_available;
+  $("send").disabled = busy || sending || !health.ready || !health.text_available;
   $("send-label").textContent = sending ? "发送中…" : "发送";
-  $("send").hidden = voice;
   $("input").disabled = busy || !health.ready;
-  // Interrupt is a Orchestrator-wide use case and remains available while input is
-  // being routed. Orchestrator decides which reply/speech tasks can be interrupted.
   $("interrupt").disabled = busy || !health.ready;
+  if (voice && document.body.dataset.voice !== "true") {
+    // Capture the origin before the switch shrinks and the composer expands.
+    const rect = $("voice").getBoundingClientRect();
+    $("voice-bloom").style.left = `${rect.left + rect.width / 2}px`;
+    $("voice-bloom").style.top = `${rect.top + rect.height / 2}px`;
+  }
   document.body.dataset.voice = String(voice);
-  $("text-entry").hidden = voice;
   $("voice-panel").hidden = !voice;
-  $("voice-edge").hidden = !voice;
-  $("voice").setAttribute("aria-label", voice ? "切回键盘输入" : "切换为语音输入");
+  const voiceLabel = voice ? "关闭语音输入" : "开启语音输入";
+  $("voice").setAttribute("aria-label", voiceLabel);
   $("voice").setAttribute("aria-pressed", String(voice));
-  $("voice").title = voice ? "关闭语音并切回键盘" : health.voice_available ? "切换为语音输入" : "请先在设置中启用文本模型与语音识别";
+  $("voice").title = voice || health.voice_available ? voiceLabel : "请先在设置中启用文本模型与语音识别";
   $("voice").disabled = busy || (!voice && (!health.ready || !health.voice_available));
   $("voice-heading").textContent = paused ? "收音已暂停" : "正在聆听";
   $("voice-status").textContent = voice ? paused ? "松开后继续收音" : "停顿后自动识别" : "";
   $("voice-pause").disabled = !voice || (busy && !pauseHeld);
   $("voice-pause").setAttribute("aria-pressed", String(paused));
   $("voice-panel").dataset.paused = String(paused);
-  $("composer-hint").textContent = voice || !health.ready ? "" : health.text_available ? sendShortcut : "请在设置中选择默认文本模型";
-  replyModelControls(busy, health.ready);
-  taskControls(busy, health.ready);
+  $("composer-hint").textContent = health.ready && !health.text_available ? "请在设置中选择默认文本模型" : "";
+  $("send").title = sending ? "发送中…" : sendShortcut;
   for (const id of ["config-save", "config-reload", "config-active"]) $(id).disabled = busy;
 }
 
@@ -64,37 +58,24 @@ async function action(fn) {
   finally { busy = false; try { await refresh(); } catch (error) { fail(error); } controls(); }
 }
 
-function showResource(value) {
-  resource = value; resetRecords();
-  $("conversation").dataset.resource = value;
-  $("history-view").hidden = value === "tasks";
-  $("tasks-view").hidden = value !== "tasks";
-  for (const button of $("tabs").children) {
-    const selected = button.dataset.resource === value;
-    button.setAttribute("aria-current", selected ? "page" : "false");
-  }
-  $("title").textContent = pages[value][0];
-  workspaceFeedback(pages[value][1]);
-  if ($("menu-toggle").getAttribute("aria-expanded") === "true") $("menu-toggle").focus();
-  setMenuOpen(false);
-}
-
 function showSettings(open) {
+  const returning = open === false && $("conversation").hidden;
   $("configuration").hidden = !open;
   $("conversation").hidden = open;
   $("workspace").dataset.view = open ? "settings" : "conversation";
   $("settings").setAttribute("aria-pressed", String(open));
+  // History reads are skipped while the conversation is hidden. Refresh only
+  // after it is visible so the draft and the current scroll anchor remain.
+  if (returning) refresh().catch(fail);
 }
 
 async function refreshWorkspace() {
   if ($("conversation").hidden) return;
-  const current = resource;
   try {
-    if (current === "tasks") await refreshTasks();
-    else await refreshRecords(current);
-    if (resource === current) workspaceFeedback("");
+    await refreshRecords();
+    workspaceFeedback("");
   } catch {
-    if (resource === current) workspaceFeedback(`${pages[current][2]}点击右上角刷新重试。`);
+    workspaceFeedback("无法读取对话。点击右上角刷新重试。");
   }
 }
 
@@ -109,9 +90,11 @@ async function refresh() {
       if (revision === pauseRevision) paused = Boolean(health.voice_input_paused);
       const status = health.updating ? "正在应用设置…" : health.storage === "failed" ? "记录存储异常" : health.ready ? "已就绪" : "服务未就绪";
       if ($("health").textContent !== status) $("health").textContent = status;
-      $("health").dataset.ready = String(Boolean(health.ready && !health.updating));
+      const ready = Boolean(health.ready && !health.updating);
+      $("health").dataset.ready = String(ready);
+      $("health").dataset.calm = String(ready && health.storage !== "failed");
       controls();
-      await Promise.all([refreshReplyModel().catch(fail), refreshWorkspace()]);
+      await refreshWorkspace();
       controls();
     } while (refreshAgain);
   })();
@@ -174,19 +157,7 @@ $("voice-pause").onkeyup = (event) => {
 window.addEventListener("blur", releaseInput);
 document.addEventListener("visibilitychange", () => { if (document.hidden) releaseInput(); });
 $("refresh").onclick = () => action(() => refreshQuestions(fail));
-$("home").onclick = (event) => { event.preventDefault(); showSettings(false); return action(async () => showResource("messages")); };
-function setMenuOpen(open) {
-  $("menu-toggle").setAttribute("aria-expanded", String(open));
-}
-$("menu-toggle").onclick = () => setMenuOpen($("menu-toggle").getAttribute("aria-expanded") !== "true");
-document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && $("menu-toggle").getAttribute("aria-expanded") === "true") {
-    setMenuOpen(false);
-    $("menu-toggle").focus();
-  }
-});
-document.addEventListener("click", (event) => { if (!$("more-menu").contains(event.target)) setMenuOpen(false); });
-for (const button of $("tabs").children) button.onclick = () => action(async () => showResource(button.dataset.resource));
+$("home").onclick = (event) => { event.preventDefault(); showSettings(false); return action(() => {}); };
 $("latest-record").onclick = () => {
   const list = $("record-scroll");
   list.scrollTop = list.scrollHeight;
@@ -195,13 +166,9 @@ $("latest-record").onclick = () => {
 };
 $("record-scroll").onscroll = () => {
   updateLatestControl();
-  if (resource !== "tasks" && requestOlderRecords()) return refresh().catch(fail);
+  if (requestOlderRecords()) return refresh().catch(fail);
 };
-$("tasks-list").onscroll = () => {
-  if (resource === "tasks" && requestMoreTasks()) return refresh().catch(fail);
-};
-$("steering-input").oninput = controls;
-initTasks(action); initConfiguration(action, showSettings);
+initConfiguration(action, showSettings);
 
 (async () => {
   await listen("shell-error", fail);
@@ -221,9 +188,9 @@ initTasks(action); initConfiguration(action, showSettings);
     if (payload.kind === "error") fail([payload.message, payload.code].filter(Boolean).join(" · ") || "操作失败，请重试。");
     if (["questions_changed", "resync", "configuration_changed"].includes(payload.kind)) refreshQuestions(fail).catch(fail);
     if (["resync", "storage", "configuration_changed", "voice_closed", "journal_changed", "output_interrupted"].includes(payload.kind)
-        || (payload.kind === "task_state" && (resource === "tasks" || payload.state !== "Running"))
+        || (payload.kind === "task_state" && payload.state !== "Running")
         || (payload.kind === "transcript" && payload.message_id)) scheduleRefresh();
   });
-  showResource("messages"); controls();
+  resetRecords(); controls();
   await Promise.all([refresh(), refreshQuestions(fail).catch(fail)]);
 })().catch(fail);

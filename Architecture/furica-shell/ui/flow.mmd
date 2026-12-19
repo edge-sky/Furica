@@ -1,16 +1,16 @@
 %% 范围：Shell UI；只连接前端直接子模块。
 %% 上层：../flow.mmd
-%% 依据：furica-shell/ui/app.js; furica-shell/ui/application/configuration.js; furica-shell/ui/application/history.js; furica-shell/ui/application/tasks.js; furica-shell/ui/infrastructure/orchestrator.js; furica-shell/ui/domain/configuration/provider-presets.js; furica-shell/ui/domain/configuration/acp-agents.js
+%% 依据：furica-shell/ui/app.js; furica-shell/ui/application/configuration.js; furica-shell/ui/application/history.js; furica-shell/ui/application/questions.js; furica-shell/ui/infrastructure/orchestrator.js; furica-shell/ui/domain/configuration/provider-presets.js; furica-shell/ui/domain/configuration/acp-agents.js
 %% 下钻：app.mmd; application/flow.mmd
 flowchart LR
-    app["app<br/>交互与页面协调"]
-    application["application<br/>设置、历史与任务用例"]
+    app["app<br/>对话与设置协调"]
+    application["application<br/>设置、历史、回复与确认"]
     domain["domain<br/>供应商预设与 ACP 来源映射"]
     infrastructure["infrastructure<br/>IPC、DOM 与系统路径访问"]
     shell["外部：Shell 应用与平台边界"]:::external
     app <-->|"页面操作与呈现数据"| application
     application --> domain
-    app <-->|"输入、语音与事件"| infrastructure
+    app <-->|"文字、语音与事件"| infrastructure
     application <-->|"查询、保存与系统选择"| infrastructure
     infrastructure <-->|"调用与结果"| shell
-    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4

@@ -51,31 +51,6 @@ function select(label, choices, value, change) {
 const refValue = (ref) => ref ? JSON.stringify([ref.provider, ref.model]) : "";
 const readRef = (value) => { if (!value) return null; const [provider, model] = JSON.parse(value); return { provider, model }; };
 
-let replySnapshot = "", replyAvailable = false;
-export function replyModelControls(busy, ready) {
-  $("reply-model").disabled = busy || !ready || !replyAvailable;
-}
-export async function refreshReplyModel() {
-  const configuration = await call("configuration_active");
-  const models = configuration?.models;
-  replyAvailable = Boolean(models?.default);
-  const snapshot = JSON.stringify(models ?? null);
-  if (snapshot === replySnapshot) return;
-  replySnapshot = snapshot;
-  const name = (ref) => {
-    const provider = models?.providers.find((p) => p.id === ref?.provider);
-    return provider ? `${provider.name} / ${ref.model}` : "未配置";
-  };
-  const choices = [["", replyAvailable ? `默认 · ${name(models.default)}` : "请先配置默认模型"]];
-  for (const provider of models?.providers ?? []) for (const model of provider.models) {
-    choices.push([refValue({ provider: provider.id, model: model.id }), `${provider.name} / ${model.id}`]);
-  }
-  const menu = $("reply-model");
-  menu.replaceChildren(...choices.map(([value, label]) => { const option = node("option", label); option.value = value; return option; }));
-  menu.value = refValue(models?.overrides?.reply);
-  menu.title = choices.find(([value]) => value === menu.value)?.[1] ?? choices[0][1];
-}
-
 export function initConfiguration(action, showSettings) {
   let models = { providers: [], default: null, overrides: {} }, speech = null;
   let workspace = "", fieldSequence = 0;
@@ -370,20 +345,6 @@ export function initConfiguration(action, showSettings) {
     renderProviders(); renderSelections();
   };
   $("config-close").onclick = () => showSettings(false);
-  $("reply-model").onchange = () => {
-    const value = $("reply-model").value;
-    replySnapshot = "";
-    return action(async () => {
-      // Read the latest saved configuration so a shortcut cannot overwrite unrelated
-      // settings with an old UI draft. Reuse OrchestratorConfig and its existing reply reference.
-      const configuration = clone(await call("configuration"));
-      if (!configuration.models?.default) throw new Error("请先在设置中配置默认文本模型。");
-      configuration.models.overrides ??= {};
-      if (value) configuration.models.overrides.reply = readRef(value);
-      else delete configuration.models.overrides.reply;
-      await call("configuration_save", { configuration });
-    });
-  };
   $("config-save").onclick = () => configure(async () => {
     if (agents.connecting) {
       $("config-feedback").textContent = "请等待 Agent 接入完成后再保存。";
