@@ -214,6 +214,23 @@ body:has(#error:not([hidden])) #conversation:has(#records > .empty-conversation)
   width: fit-content; min-width: 0; max-width: min(100%, 64ch); padding: 0; border: 0; background: none;
   white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; font-size: var(--type-reading); color: var(--text);
 }
+.message-body :is(p, ul, ol, blockquote) { margin: 0; }
+.message-body strong { font-weight: 600; }
+.message-body em { font-style: italic; }
+.message-body s { text-decoration: line-through; }
+.message-body a { color: inherit; text-underline-offset: 0.15em; }
+.message-list { margin: 0; padding-inline-start: 1.25em; white-space: normal; }
+.message-list li + li { margin-top: 0.15em; }
+.message-inline-code {
+  padding: 0.05em 0.28em; border-radius: 5px; background: var(--raised);
+  font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.92em; white-space: break-spaces;
+}
+.message-heading { font-weight: 600; letter-spacing: -0.02em; line-height: 1.35; }
+.message-heading[data-level="1"] { font-size: 1.22em; }
+.message-heading[data-level="2"] { font-size: 1.12em; }
+.message-heading[data-level="3"] { font-size: 1.05em; }
+.message-quote { padding-inline-start: 0.75em; white-space: pre-wrap; color: var(--muted); box-shadow: inset 2px 0 0 var(--button-line); }
+.message-rule { width: 100%; height: 0; margin: 0; border: 0; border-top: 1px solid var(--button-line); }
 .message[data-role="user"] { align-items: flex-end; }
 .message[data-role="user"] .message-body {
   max-width: min(82%, 40ch); padding: 10px 14px; color: var(--user-ink); background: var(--user-bubble);
@@ -230,6 +247,7 @@ body:has(#error:not([hidden])) #conversation:has(#records > .empty-conversation)
 }
 .message-code:first-child { margin-top: 0; }
 .message-code:last-child { margin-bottom: 0; }
+.message-body > :is(p, ul, ol, blockquote, pre, hr) + :is(p, ul, ol, blockquote, pre, hr) { margin-top: 0.65em; }
 .message-silent { height: 0; min-height: 0; margin: 0; padding: 0; gap: 0; overflow: hidden; border: 0; }
 .detail-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 textarea, input, select { background: var(--surface-solid); border: 0; border-radius: 12px; box-shadow: inset 0 0 0 1px var(--button-line); padding: 9px 12px; min-width: 0; }

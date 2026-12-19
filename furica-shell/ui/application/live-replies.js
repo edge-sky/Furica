@@ -1,4 +1,5 @@
 import { $, messageBubble } from "../infrastructure/dom.js";
+import { renderMessageText } from "./message-text.js";
 
 const pending = new Map(), recorded = new Set();
 
@@ -10,16 +11,18 @@ export function appendReply(event) {
   const atEnd = viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 40;
   let reply = pending.get(key);
   if (!reply) {
-    reply = { task: event.task_id, node: messageBubble("assistant", "") };
+    reply = { task: event.task_id, source: "", node: messageBubble("assistant", "") };
     pending.set(key, reply);
     $("pending-replies").append(reply.node);
   }
+  const chunk = typeof event.text === "string" ? event.text : "";
+  // Markdown is rendered from this source. The DOM text is not appended back.
+  reply.source = event.snapshot || event.final_chunk ? chunk : reply.source + chunk;
   const generating = !event.final_chunk;
   const sender = reply.node.children[0];
   if (generating) sender.dataset.state = "生成中";
   else delete sender.dataset.state;
-  const body = reply.node.children[1];
-  body.textContent = event.snapshot || event.final_chunk ? event.text : body.textContent + event.text;
+  renderMessageText(reply.node.children[1], reply.source);
   if (atEnd) viewport.scrollTop = viewport.scrollHeight;
 }
 

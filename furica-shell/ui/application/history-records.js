@@ -1,5 +1,6 @@
 import { messageBubble, textElement } from "../infrastructure/dom.js";
 import { takeRecordedReply } from "./live-replies.js";
+import { renderMessageText } from "./message-text.js";
 
 const messageStates = new Map([["Streaming", "生成中"], ["Interrupted", "已打断"]]);
 
@@ -12,32 +13,6 @@ function timestamp(value) {
   const time = textElement("time", `${hours}:${minutes}`);
   time.setAttribute("datetime", date.toISOString());
   return time;
-}
-
-function appendProse(body, text) {
-  // Recognize complete fenced code blocks. All content is inserted as literal DOM text.
-  const fence = /^(`{3,}|~{3,})([^\r\n]*)(\r?\n|$)/gm;
-  let offset = 0, opening;
-  for (const marker of text.matchAll(fence)) {
-    if (!opening) {
-      opening = marker;
-      continue;
-    }
-    if (marker[1][0] !== opening[1][0] || marker[1].length < opening[1].length || marker[2].trim()) continue;
-    const prose = text.slice(offset, opening.index).trim();
-    if (prose) body.append(textElement("p", prose, "detail-text"));
-    const block = textElement("pre", undefined, "message-code");
-    block.setAttribute("tabindex", "0");
-    block.setAttribute("aria-label", "代码块");
-    const code = text.slice(opening.index + opening[0].length, marker.index);
-    block.append(textElement("code", code.replace(/\r?\n$/, "")));
-    body.append(block);
-    offset = marker.index + marker[0].length;
-    opening = undefined;
-  }
-  const tail = offset ? text.slice(offset).replace(/^(?:\r?\n)+/, "") : text;
-  if (!body.children.length) body.textContent = tail;
-  else if (tail) body.append(textElement("p", tail, "detail-text"));
 }
 
 function partText(part) {
@@ -74,9 +49,6 @@ export function renderRecord(record, old) {
   else delete sender.dataset.state;
   const time = timestamp(record.created_at_ms);
   if (time) sender.append(time);
-  const body = bubble.children[1];
-  body.replaceChildren();
-  if (role === "assistant" && record.state !== "Streaming") appendProse(body, text);
-  else body.textContent = text;
+  renderMessageText(bubble.children[1], text);
   return bubble;
 }

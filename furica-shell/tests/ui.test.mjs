@@ -40,7 +40,7 @@ async function page(invoke, selectPath = () => null, prepare) {
   for (const tag of html.matchAll(/<[^>]+\bid="([^"]+)"[^>]*>/g)) elements.get(tag[1]).hidden = /\bhidden\b/.test(tag[0]);
   const listeners = new Map(), calls = [], modules = new Map(), timers = [];
   const context = createContext({
-    crypto: webcrypto,
+    URL, crypto: webcrypto,
     document: {
       body: new Element(), addEventListener() {},
       getElementById: (id) => { assert.ok(elements.has(id), `Missing HTML element ${id}`); return elements.get(id); },
@@ -367,6 +367,150 @@ test("interruption freezes old text and accepts a new generation on the same pri
   ui.emit({ kind: "transcript", task_id: "primary", generation: 3, user: false, text: "new answer", final_chunk: true });
   assert.equal(ui.get("pending-replies").children.length, 2);
   assert.equal(ui.get("pending-replies").children[1].children[1].textContent, "new answer");
+});
+
+function nodesByTag(root, tag) {
+  const found = [];
+  const visit = (node) => {
+    if (node?.tagName === tag) found.push(node);
+    for (const child of node?.children ?? []) visit(child);
+  };
+  visit(root);
+  return found;
+}
+
+test("history and streaming messages render markdown and hover time without the sender line", async () => {
+  const created = new Date(2026, 11, 13, 20, 36).getTime();
+  const source = "**当前状态：已接受，还没开始执行，没有任何产物。**\n\n- 已接受\n- 使用 `cargo test`\n\n<script>alert(1)</script>\n\n[安全](https://example.com/docs)\n\n[危险](javascript:alert(1))\n\n[数据](data:text/html,hi)\n\n# 标题\n\n> 引用";
+  const items = [{
+    role: "Assistant", state: "Complete", tags: ["bike_buddies", "character-switch"], created_at_ms: created,
+    content: { text: source },
+  }, {
+    role: "User", created_at_ms: created, content: { text: "请看 `main.rs` 与 *斜体*、~~删除线~~" },
+  }];
+  const ui = await page(op => op === "messages" ? { items, total: items.length } : null);
+  await ui.refresh();
+  const [assistant, user] = ui.get("records").children;
+  const meta = assistant.children[0];
+  assert.equal(meta.className, "message-meta");
+  assert.equal(meta.textContent, "");
+  assert.equal(meta.children.length, 1);
+  assert.equal(meta.children[0].tagName, "TIME");
+  assert.equal(meta.children[0].textContent, "20:36");
+  assert.equal(meta.children[0].getAttribute("datetime"), new Date(created).toISOString());
+  assert.equal(/Furica|bike_buddies|character-switch|已接受|2026|12月/.test(meta.textContent + meta.children[0].textContent), false);
+  assert.equal(user.children[0].children[0].textContent, "20:36");
+  assert.equal(items[0].content.text, source);
+  const body = assistant.children[1];
+  assert.equal(nodesByTag(body, "STRONG")[0].textContent, "当前状态：已接受，还没开始执行，没有任何产物。");
+  const itemsInList = nodesByTag(body, "LI");
+  assert.equal(itemsInList.length, 2);
+  assert.equal(itemsInList[0].textContent, "已接受");
+  assert.equal(itemsInList[1].children.find((node) => node.tagName === "CODE").textContent, "cargo test");
+  assert.equal(nodesByTag(body, "SCRIPT").length, 0);
+  assert.equal(nodesByTag(body, "IMG").length, 0);
+  assert.match(body.children.map((node) => node.textContent).join("\n"), /<script>alert\(1\)<\/script>/);
+  const link = nodesByTag(body, "A")[0];
+  assert.equal(link.getAttribute("href"), "https://example.com/docs");
+  assert.equal(link.getAttribute("rel"), "noopener noreferrer");
+  assert.equal(link.textContent, "安全");
+  let prevented = false;
+  link.onclick({ preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(nodesByTag(body, "A").length, 1);
+  const shown = body.children.map((node) => node.textContent).join("\n");
+  assert.match(shown, /\[危险\]\(javascript:alert\(1\)\)/);
+  assert.match(shown, /\[数据\]\(data:text\/html,hi\)/);
+  assert.equal(nodesByTag(body, "P").find((node) => node.className === "message-heading").textContent, "标题");
+  assert.equal(nodesByTag(body, "BLOCKQUOTE")[0].textContent, "引用");
+  assert.equal(nodesByTag(user.children[1], "CODE")[0].textContent, "main.rs");
+  assert.equal(nodesByTag(user.children[1], "EM")[0].textContent, "斜体");
+  assert.equal(nodesByTag(user.children[1], "S")[0].textContent, "删除线");
+  const css = await readFile(new URL("../ui/style.css", import.meta.url), "utf8");
+  assert.match(css, /\.message-meta \{[^}]*position:\s*absolute/);
+  assert.match(css, /\.message-meta \{[^}]*opacity:\s*0/);
+  assert.match(css, /\.message:hover > \.message-meta \{[^}]*opacity:\s*1/);
+  assert.doesNotMatch(css, /\.message:focus-within > \.message-meta/);
+  const gapAt = css.search(/\.message-body > :is\(p, ul, ol, blockquote, pre, hr\) \+ :is\(p, ul, ol, blockquote, pre, hr\) \{\s*margin-top:\s*0\.65em;\s*\}/);
+  assert.ok(gapAt > css.indexOf(".message-body :is(p, ul, ol, blockquote) { margin: 0; }"));
+  assert.ok(gapAt > css.indexOf(".message-code {"));
+  assert.equal(css.includes(".message-body > * + *"), false);
+
+  const stream = { kind: "transcript", task_id: "md", stream_id: "md:0", user: false, final_chunk: false };
+  ui.emit({ ...stream, text: "**当前" });
+  const live = ui.get("pending-replies").children[0];
+  assert.equal(live.children[1].textContent, "**当前");
+  assert.equal(live.children[0].dataset.state, "生成中");
+  ui.emit({ ...stream, text: "状态**" });
+  assert.equal(nodesByTag(live.children[1], "STRONG")[0].textContent, "当前状态");
+  assert.equal(live.children[1].textContent.includes("**"), false);
+  ui.emit({ ...stream, text: "替换后的 `代码`", snapshot: true });
+  assert.equal(nodesByTag(live.children[1], "STRONG").length, 0);
+  assert.equal(nodesByTag(live.children[1], "CODE")[0].textContent, "代码");
+  items.push({ id: "md-row", role: "Assistant", state: "Complete", source_message_id: "md:0", created_at_ms: created, content: { text: "**完成**\n\n- 一项" } });
+  await ui.refresh();
+  assert.equal(ui.get("records").children.at(-1), live);
+  assert.equal(nodesByTag(live.children[1], "STRONG")[0].textContent, "完成");
+  assert.equal(nodesByTag(live.children[1], "LI")[0].textContent, "一项");
+  assert.equal(live.children[0].children[0].textContent, "20:36");
+  assert.equal(live.children[0].dataset.state, undefined);
+  ui.emit({ ...stream, text: "迟到的片段" });
+  assert.equal(nodesByTag(live.children[1], "STRONG")[0].textContent, "完成");
+  assert.equal(ui.get("pending-replies").children.length, 0);
+});
+
+test("an unclosed fence keeps its literal text until the closing fence", async () => {
+  const example = "示例\n```js\nconst x = `hello`;\n**bold**";
+  const items = [{ role: "Assistant", state: "Interrupted", content: { text: example } }];
+  const ui = await page(op => op === "messages" ? { items, total: items.length } : null);
+  await ui.refresh();
+  const interrupted = ui.get("records").children[0];
+  assert.equal(interrupted.children[0].dataset.state, "已打断");
+  assert.equal(interrupted.children[1].textContent, example);
+  assert.equal(nodesByTag(interrupted.children[1], "CODE").length, 0);
+  assert.equal(nodesByTag(interrupted.children[1], "STRONG").length, 0);
+  assert.equal(nodesByTag(interrupted.children[1], "PRE").length, 0);
+
+  const stream = { kind: "transcript", task_id: "fence", stream_id: "fence:0", user: false, final_chunk: false };
+  ui.emit({ ...stream, text: "示例\n" });
+  const live = ui.get("pending-replies").children[0];
+  const body = live.children[1];
+  assert.equal(body.textContent, "示例\n");
+  ui.emit({ ...stream, text: "```js\n" });
+  assert.equal(body.textContent, "示例\n```js\n");
+  assert.equal(nodesByTag(body, "CODE").length, 0);
+  ui.emit({ ...stream, text: "const x = `hello`;\n" });
+  assert.equal(body.textContent, "示例\n```js\nconst x = `hello`;\n");
+  assert.equal(nodesByTag(body, "CODE").length, 0);
+  ui.emit({ ...stream, text: "**bold**" });
+  assert.equal(body.textContent, example);
+  assert.equal(nodesByTag(body, "CODE").length, 0);
+  assert.equal(nodesByTag(body, "STRONG").length, 0);
+  assert.equal(live.children[0].dataset.state, "生成中");
+  ui.emit({ ...stream, text: "\n```" });
+  const pre = nodesByTag(body, "PRE")[0];
+  assert.equal(pre.className, "message-code");
+  assert.equal(pre.children.length, 1);
+  assert.equal(pre.children[0].tagName, "CODE");
+  assert.equal(pre.children[0].textContent, "const x = `hello`;\n**bold**");
+  assert.equal(nodesByTag(pre, "STRONG").length, 0);
+  assert.equal(body.children[0].textContent, "示例");
+  assert.equal(live.children[0].dataset.state, "生成中");
+
+  ui.emit({ ...stream, snapshot: true, text: "**已接受**\n```js\nconst x = `hello`;\n**bold**" });
+  assert.equal(nodesByTag(body, "STRONG").length, 1);
+  assert.equal(nodesByTag(body, "STRONG")[0].textContent, "已接受");
+  assert.equal(nodesByTag(body, "PRE").length, 0);
+  assert.equal(nodesByTag(body, "CODE").length, 0);
+  const tail = body.children.find((node) => !node.tagName);
+  assert.equal(tail.textContent, "\n```js\nconst x = `hello`;\n**bold**");
+  ui.emit({ ...stream, text: "\n```" });
+  const closed = nodesByTag(body, "PRE")[0];
+  assert.equal(closed.className, "message-code");
+  assert.equal(closed.children[0].textContent, "const x = `hello`;\n**bold**");
+  assert.equal(nodesByTag(closed, "STRONG").length, 0);
+  assert.equal(nodesByTag(body, "STRONG").length, 1);
+  assert.equal(nodesByTag(body, "STRONG")[0].textContent, "已接受");
 });
 
 test("the composer refits wrapped drafts and returns to a single row after sending", async () => {
