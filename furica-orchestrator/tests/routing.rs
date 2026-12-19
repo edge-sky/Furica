@@ -53,7 +53,7 @@ async fn result_inherits_input_tags_and_receives_secondary_tags() {
                     .unwrap();
                 assert_eq!(
                     input.route,
-                    Some(furica_executor::conversation::MessageRoute::Main)
+                    Some(furica_executor::conversation::MessageRoute::Direct)
                 );
                 assert!(result.route.is_none());
                 assert_eq!(input.tags.len(), 2);

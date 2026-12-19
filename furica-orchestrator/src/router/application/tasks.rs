@@ -512,10 +512,21 @@ impl Router {
                     self.close_questions(id);
                 }
                 let snapshot = snapshot.clone();
+                let task_tags = match purpose {
+                    Purpose::Query { run_id, .. } => task
+                        .manager
+                        .as_ref()
+                        .and_then(|manager| manager.run(run_id).ok())
+                        .map(|run| run.tags)
+                        .unwrap_or_default(),
+                    _ => task.tags.clone(),
+                };
                 tokio::spawn(async move {
                     if router.accepting().is_ok()
                         && let Some(Err(error)) = cancelled
-                            .run_until_cancelled(router.background_completed(purpose, id, snapshot))
+                            .run_until_cancelled(
+                                router.background_completed(purpose, id, snapshot, task_tags),
+                            )
                             .await
                         && !cancelled.is_cancelled()
                     {

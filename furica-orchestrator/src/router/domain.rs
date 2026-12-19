@@ -74,21 +74,17 @@ pub(super) struct Decision {
 }
 
 impl Decision {
-    pub fn parse(text: &str, category: MessageCategory) -> Result<Self> {
+    pub fn parse(text: &str, category: MessageCategory, recent: &TopicTags) -> Result<Self> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Response {
             tags: Vec<String>,
-            #[serde(default)]
-            action: Value,
+            retain: Option<bool>,
+            // Older tag templates may return an action. It never controls routing.
+            action: Option<Value>,
         }
         let invalid = || Error::new("invalid_tags", "expected nonempty topic tags");
-        let invalid_route = || {
-            Error::new(
-                "invalid_route",
-                "expected tags and one action: main, output or ignore",
-            )
-        };
+        let invalid_route = || Error::new("invalid_route", "expected tags and a boolean retain");
         let response: Response = serde_json::from_str(text).map_err(|_| {
             if category == MessageCategory::Event {
                 invalid_route()
@@ -105,33 +101,25 @@ impl Decision {
             return Err(invalid());
         }
         let action = match category {
-            MessageCategory::UserInput => MessageRoute::Main,
-            MessageCategory::Event => match response.action.as_str() {
-                Some("main") => MessageRoute::Main,
-                Some("output") => MessageRoute::Output,
-                Some("ignore") => MessageRoute::Ignore,
-                _ => return Err(invalid_route()),
-            },
+            MessageCategory::UserInput => MessageRoute::Direct,
+            MessageCategory::Event => {
+                if response.action.is_some() {
+                    return Err(invalid_route());
+                }
+                let retain = response.retain.ok_or_else(invalid_route)?;
+                if !tags.is_disjoint(recent) {
+                    MessageRoute::Direct
+                } else if retain {
+                    MessageRoute::Wait
+                } else {
+                    MessageRoute::Ignore
+                }
+            }
             // The answer has already been delivered. Only its additional tags are used.
             MessageCategory::ExecutionResult => MessageRoute::Ignore,
             MessageCategory::Record => return Err(Error::conflict()),
         };
         Ok(Self { tags, action })
-    }
-}
-
-/// Only the public payload of an executor result may be sent directly to the user.
-pub(crate) fn public_text(event: &Value) -> Option<&str> {
-    let result = ["subtask_completed", "acp_completed", "acp_query_completed"]
-        .into_iter()
-        .find_map(|key| event.get(key))?;
-    match result["state"].as_str()? {
-        "Completed" => result["result"]["text"]
-            .as_str()
-            .filter(|s| !s.trim().is_empty()),
-        "Failed" => Some("后台任务执行失败。"),
-        "Cancelled" => Some("后台任务已取消。"),
-        _ => None,
     }
 }
 

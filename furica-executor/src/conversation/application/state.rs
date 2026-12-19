@@ -340,7 +340,14 @@ impl Memory {
             }
             message.route = route;
             message.category = category;
-            message.tags.extend(tags);
+            if route == Some(MessageRoute::Ignore) && category == MessageCategory::Event {
+                // Keep only the routing receipt so replay cannot resurrect the discarded event.
+                message.content =
+                    MessageContent::Model(ModelMessage::ExecutionContext(Value::Null));
+                message.tags.clear();
+            } else {
+                message.tags.extend(tags);
+            }
             events.push(JournalEvent::MessageRecorded(message.clone()));
             Ok(())
         })

@@ -41,7 +41,7 @@ async fn text_runs_model_tools_after_message_delivery_is_durable() {
                         && m.route.is_some()
                 })
             {
-                assert_eq!(event.route, Some(MessageRoute::Ignore));
+                assert_eq!(event.route, Some(MessageRoute::Direct));
                 let MessageContent::Model(ModelMessage::ExecutionContext(v)) = &event.content
                 else {
                     unreachable!()

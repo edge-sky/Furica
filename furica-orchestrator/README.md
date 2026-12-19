@@ -3,7 +3,7 @@
 Furica 桌面应用的内嵌业务编排层。组织上下文并通过 Executor 调度推理、识别和语音合成任务，
 由外壳负责音频设备、权限、AEC、重采样和播放。源码仅依赖既有模块的公开接口。
 
-[Router](../docs/router-event-driven-proposal.md) 接收用户输入与执行器响应，向 Shell 输出或向 Executor 派发任务。文字和有效语音转写固定进入 Main。子任务、ACP 运行及模型发起的查询结果按 `main`、`output` 或 `ignore` 分流。
+[Router](../docs/router-event-driven-proposal.md) 接收用户输入与执行器响应，向 Shell 输出或向 Executor 派发任务。文字和有效语音转写固定进入 Main。子任务、ACP 运行及模型发起的查询结果按 `direct`、`wait` 或 `ignore` 分流。
 
 `health()` 的 `primary_task_id` 标识当前 Main。主任务通过 `create_subtask(prompt)` 创建后台任务。子任务继承完整上下文及 ACP 工具，使用 `reply` 模型。`prepare_run`、ACP 查询、`create_subtask` 和 `speak` 只返回受理凭据或拒绝原因。Main 的配置与工作区工具在当前工具交换中直接返回结果。
 
@@ -131,7 +131,7 @@ let prompt = strategy.build(&[("context", "调用方准备的信息")], 4096)?;
 Route 使用 `route` 模型，读取目标及其之前最多十条完整消息。`router-prompts.toml` 支持两种模板，均可使用 `language`、`timezone`、`workspace` 变量。
 
 - `tag` 用于用户输入与 Main 回复，返回 `{"tags":["主题"]}`。
-- `route` 用于后台结果，返回 `{"tags":["主题"],"action":"main"}`。
+- `route` 用于后台结果，返回 `{"tags":["主题"],"retain":true}`。与最近三条有效用户输入有任一共同标签时，Router 直接交给 Main，否则根据 `retain` 等待同话题输入或丢弃。
 
 ## 内嵌调用
 

@@ -67,8 +67,8 @@ impl TextModel for Model {
             .unwrap_or("");
         let events = if instruction.starts_with("Assign topic tags") && !next_text.starts_with("{")
         {
-            if instruction.contains("one action") {
-                answer(r#"{"tags":["fixture"],"action":"ignore"}"#)
+            if instruction.contains("boolean retain") {
+                answer(r#"{"tags":["fixture"],"retain":false}"#)
             } else {
                 answer(r#"{"tags":["fixture"]}"#)
             }
@@ -296,7 +296,11 @@ pub async fn until(mut check: impl FnMut() -> bool) {
 pub fn internal_answer(request: &serde_json::Value) -> Option<String> {
     let instructions = request["messages"].as_array()?.first()?["content"].as_str()?;
     if instructions.starts_with("Assign topic tags") {
-        return Some(json!({"tags":["fixture"]}).to_string());
+        let mut reply = json!({"tags":["fixture"]});
+        if instructions.contains("boolean retain") {
+            reply["retain"] = json!(true);
+        }
+        return Some(reply.to_string());
     }
     None
 }

@@ -1,7 +1,7 @@
 //! Background completion is a Router input. Background tasks never own user output.
 use super::*;
 use furica_executor::{
-    conversation::{MessageCategory, MessageSource},
+    conversation::{MessageCategory, MessageSource, TopicTags},
     tasks::{TaskSnapshot, TaskState},
     text_model::ModelMessage,
 };
@@ -9,6 +9,7 @@ use furica_executor::{
 #[derive(serde::Serialize)]
 struct BackgroundCompleted {
     parent_task_id: Uuid,
+    task_tags: TopicTags,
     task_id: Uuid,
     #[serde(skip_serializing_if = "Option::is_none")]
     run_id: Option<Uuid>,
@@ -66,7 +67,7 @@ impl Router {
         parent: Uuid,
         prompt: String,
         mut context: Vec<ModelMessage>,
-        tags: furica_executor::conversation::TopicTags,
+        tags: TopicTags,
     ) -> Result<Uuid> {
         self.accepting()?;
         let manager = self.main_context().await?;
@@ -96,6 +97,7 @@ impl Router {
         purpose: Purpose,
         id: Uuid,
         snapshot: TaskSnapshot,
+        task_tags: TopicTags,
     ) -> Result<()> {
         let (key, parent, run_id) = match purpose {
             Purpose::Subtask { parent } => ("subtask_completed", parent, None),
@@ -105,6 +107,7 @@ impl Router {
         };
         let event = BackgroundCompleted {
             parent_task_id: parent,
+            task_tags,
             task_id: id,
             run_id,
             state: snapshot.state,

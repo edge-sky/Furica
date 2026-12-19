@@ -12,16 +12,8 @@ pub fn task_view(id: Uuid, snapshot: &TaskSnapshot) -> Value {
 
 pub fn message_view(message: &Message) -> Value {
     use furica_executor::text_model::ModelMessage;
-    let direct = message.route == Some(furica_executor::conversation::MessageRoute::Output);
-    let role = if direct {
-        furica_executor::conversation::MessageRole::System
-    } else {
-        message.role
-    };
+    let role = message.role;
     let content = match &message.content {
-        MessageContent::Model(ModelMessage::ExecutionContext(data)) if direct => {
-            json!({"kind":"system","text":crate::router::public_text(data)})
-        }
         MessageContent::Model(ModelMessage::User(text)) => json!({"kind":"user","text":text}),
         MessageContent::Model(ModelMessage::Assistant(assistant)) => {
             json!({"kind":"assistant","parts":assistant.content})

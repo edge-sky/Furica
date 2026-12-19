@@ -119,7 +119,7 @@ impl Router {
             message.id,
             MessageCategory::Event,
             tags.clone(),
-            MessageRoute::Main,
+            MessageRoute::Direct,
         )?;
         self.receive_messages(&manager).await?;
         self.dispatch_main(message.id, MessageCategory::Event, tags)

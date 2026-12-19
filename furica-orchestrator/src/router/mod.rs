@@ -11,7 +11,7 @@ use crate::{
     },
 };
 use application::VoiceLease;
-pub(crate) use domain::{UserInput, public_result, public_text};
+pub(crate) use domain::{UserInput, public_result};
 use furica_executor::{
     conversation::Conversation,
     playback::{PlaybackChunk, PlaybackState},

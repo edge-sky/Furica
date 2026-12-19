@@ -133,7 +133,7 @@ async fn start(path: &std::path::Path, permission: bool) -> Session {
     let model = Arc::new(Controlled {
         calls: Mutex::new(vec![]),
         turns: send,
-        background: Mutex::new(Some(json!({"tags":["test"],"action":"output"}))),
+        background: Mutex::new(Some(json!({"tags":["test"],"retain":false}))),
     });
     let host = support::model_orchestrator(
         path,
@@ -184,17 +184,26 @@ async fn start(path: &std::path::Path, permission: bool) -> Session {
     }
 }
 
-async fn wait_output(events: &mut broadcast::Receiver<Value>, text: &str) {
-    tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            let e = events.recv().await.unwrap();
-            if e["kind"] == "transcript" && e["text"] == text {
-                break;
-            }
-        }
-    })
-    .await
-    .unwrap();
+async fn answer_result(
+    host: &Orchestrator,
+    turns: &mut mpsc::UnboundedReceiver<Turn>,
+    key: &str,
+    expected: &str,
+) {
+    let turn = next(turns).await;
+    let task = primary(host).await;
+    let Some(ModelMessage::ExecutionContext(data)) = turn.request.messages.last() else {
+        panic!("expected Main to receive the background result")
+    };
+    assert!(data["instruction"].is_string());
+    assert_eq!(data[key]["task_tags"], json!(["test"]));
+    if expected == "Cancelled" {
+        assert_eq!(data[key]["state"], expected);
+    } else {
+        assert_eq!(data[key]["result"]["text"], expected);
+    }
+    turn.answer("Furica reply");
+    terminal(host, task).await;
 }
 
 #[tokio::test]
@@ -257,7 +266,12 @@ async fn permission_belongs_only_to_user_and_the_original_agent_task() {
     .await
     .unwrap();
     assert!(host.answer_question(run, q, Answer::Cancel).await.is_err());
-    wait_output(&mut events, "public summary").await;
+    answer_result(&host, &mut turns, "acp_completed", "public summary").await;
+    while let Ok(e) = events.try_recv() {
+        if e["kind"] == "transcript" {
+            assert_ne!(e["text"], "public summary");
+        }
+    }
     assert_eq!(agent.answers.lock().unwrap().len(), 1);
     assert!(
         host.pending_questions()
@@ -276,7 +290,10 @@ async fn permission_belongs_only_to_user_and_the_original_agent_task() {
         journal
             .messages
             .iter()
-            .filter(|m| m.route == Some(MessageRoute::Output))
+            .filter(
+                |m| m.category == furica_executor::conversation::MessageCategory::Event
+                    && m.route == Some(MessageRoute::Direct)
+            )
             .count(),
         1
     );
@@ -332,8 +349,8 @@ async fn ordinary_question_reaches_main_first_and_escalates_only_if_unanswered()
             );
             resumed.answer("received");
         }
-        terminal(&host, main).await;
         if mode != "answer_question" {
+            terminal(&host, main).await;
             event(&mut events, "questions_changed").await;
             assert_eq!(
                 host.pending_questions().await.unwrap()[0]["id"],
@@ -349,6 +366,8 @@ async fn ordinary_question_reaches_main_first_and_escalates_only_if_unanswered()
             .await
             .unwrap();
         }
+        answer_result(&host, &mut turns, "acp_completed", "public summary").await;
+        terminal(&host, main).await;
         terminal(&host, run).await;
         let answers = agent.answers.lock().unwrap().clone();
         assert_eq!(answers.len(), 1);
@@ -370,7 +389,6 @@ async fn queries_return_receipts_before_results_and_history_is_projected() {
         host,
         agent,
         mut turns,
-        mut events,
         run,
         ..
     } = start(dir.path(), false).await;
@@ -385,10 +403,16 @@ async fn queries_return_receipts_before_results_and_history_is_projected() {
     let status = receipt(&turn, "status");
     assert_eq!(status, json!({"accepted":true,"task_id":status["task_id"]}));
     turn.answer("requested");
+    answer_result(
+        &host,
+        &mut turns,
+        "acp_query_completed",
+        "Agent 任务状态为运行中。",
+    )
+    .await;
     terminal(&host, main).await;
-    wait_output(&mut events, "Agent 任务状态为运行中。").await;
     host.cancel_task(run).unwrap();
-    wait_output(&mut events, "后台任务已取消。").await;
+    answer_result(&host, &mut turns, "acp_completed", "Cancelled").await;
     assert_eq!(host.task(run).unwrap().state, TaskState::Cancelled);
     host.input("read history".into()).await.unwrap();
     let main = primary(&host).await;
@@ -408,7 +432,7 @@ async fn queries_return_receipts_before_results_and_history_is_projected() {
     turn.answer("requested");
     terminal(&host, main).await;
     agent.history.notify_one();
-    wait_output(&mut events, "public replay").await;
+    answer_result(&host, &mut turns, "acp_query_completed", "public replay").await;
     for cached in [true, false] {
         if !cached {
             host.forget_task(id).unwrap();
@@ -446,13 +470,15 @@ async fn withdrawn_question_does_not_abort_or_restart_an_active_main() {
     let routed = event(&mut events, "event_routed").await;
     assert_eq!(routed["primary_task_id"], main.to_string());
     host.cancel_task(run).unwrap();
-    wait_output(&mut events, "后台任务已取消。").await;
+    let routed = event(&mut events, "event_routed").await;
+    assert_eq!(routed["primary_task_id"], main.to_string());
     assert!(
         host.answer_question(run, agent.question_id, Answer::Cancel)
             .await
             .is_err()
     );
     turn.answer("unrelated answer");
+    answer_result(&host, &mut turns, "acp_completed", "Cancelled").await;
     terminal(&host, main).await;
     assert_eq!(host.task(main).unwrap().state, TaskState::Completed);
     assert!(turns.try_recv().is_err());

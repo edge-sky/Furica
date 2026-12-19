@@ -71,12 +71,12 @@ impl TextModel for Controlled {
                 Some("steer A") => json!(["shared", "A", "shared"]),
                 _ => json!(["test"]),
             };
-            Some(if instructions.contains("one action") {
+            Some(if instructions.contains("boolean retain") {
                 self.background
                     .lock()
                     .unwrap()
                     .clone()
-                    .unwrap_or_else(|| json!({"tags":tags,"action":"main"}))
+                    .unwrap_or_else(|| json!({"tags":tags,"retain":true}))
             } else {
                 json!({"tags":tags})
             })

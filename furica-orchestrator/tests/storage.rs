@@ -987,8 +987,8 @@ fn only_committed_main_decisions_are_enqueued_and_replay_cannot_change_them() {
     for (i, route) in [
         None,
         Some(MessageRoute::Ignore),
-        Some(MessageRoute::Output),
-        Some(MessageRoute::Main),
+        Some(MessageRoute::Wait),
+        Some(MessageRoute::Direct),
     ]
     .into_iter()
     .enumerate()
@@ -1025,7 +1025,7 @@ fn only_committed_main_decisions_are_enqueued_and_replay_cannot_change_them() {
     store.receive(stream, 1, &events).unwrap();
     store.receive(stream, 2, &events).unwrap();
     let mut conflict = records[1].clone();
-    conflict.route = Some(MessageRoute::Main);
+    conflict.route = Some(MessageRoute::Direct);
     assert!(
         store
             .receive(stream, 3, &[JournalEvent::MessageRecorded(conflict)])

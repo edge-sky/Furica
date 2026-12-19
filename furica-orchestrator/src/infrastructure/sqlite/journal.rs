@@ -3,7 +3,7 @@
 mod routing;
 
 use crate::{Error, Result};
-use furica_executor::conversation::{JournalData, JournalEvent};
+use furica_executor::conversation::{JournalData, JournalEvent, Message, MessageRoute};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -263,12 +263,34 @@ fn write_event(db: &Connection, event: &JournalEvent) -> Result<()> {
                     OR json_extract(messages.document,'$.route')=json_extract(excluded.document,'$.route'))",
                 params![v.id.to_string(),v.sequence,document]).map_err(|_| Error::storage())?;
             if updated != 1 {
+                // Startup re-delivers the last record. A legacy route deserializes as
+                // Direct, but its original document and queue state must stay intact.
+                if v.route == Some(MessageRoute::Direct) {
+                    let legacy: Option<String> = db
+                        .query_row(
+                            "SELECT document FROM messages WHERE id=?1 AND sequence=?2
+                         AND json_extract(document,'$.route') IN ('main','output')",
+                            params![v.id.to_string(), v.sequence],
+                            |row| row.get(0),
+                        )
+                        .optional()
+                        .map_err(|_| Error::storage())?;
+                    if let Some(legacy) = legacy {
+                        let original: Message =
+                            serde_json::from_str(&legacy).map_err(|_| Error::storage())?;
+                        if serde_json::to_string(&original).map_err(|_| Error::storage())?
+                            == document
+                        {
+                            return Ok(());
+                        }
+                    }
+                }
                 return Err(Error::new(
                     "invalid_delivery",
                     "message sequence or route changed",
                 ));
             }
-            if v.route == Some(furica_executor::conversation::MessageRoute::Main) {
+            if v.route == Some(MessageRoute::Direct) {
                 // Commit admission with its tags. Re-delivery and runtime import keep the original queue state.
                 db.execute("INSERT INTO main_inputs(message_id,state) VALUES(?1,'waiting') ON CONFLICT(message_id) DO NOTHING", [v.id.to_string()]).map_err(|_| Error::storage())?;
             }

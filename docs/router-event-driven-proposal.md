@@ -16,19 +16,21 @@ Router 先匹配事件类型和任务用途。需要语义判断时，提交一�
 | 信息 | Route 的职责 | Router 的处理 |
 |---|---|---|
 | 文字和有效转写 | 生成标签 | 固定进入 Main，忽略模型提供的动作 |
-| 后台业务结果 | 同时生成标签和动作 | 执行一项合法动作，动作缺失或非法时报告失败 |
+| 后台业务结果 | 生成话题标签和保留建议 `retain` | 按最近三条有效用户输入的标签分发 |
 | Main 最终回复 | 补充标签 | 继承输入标签，交付回复后推进队列 |
 | Route 响应 | 无 | [校验](../furica-orchestrator/src/router/domain.rs)并关联原消息，结束判断 |
 | 文本增量、音频与播放反馈 | 无 | [按输出代次交付](../furica-orchestrator/src/router/application/output.rs)或核对进度 |
 | 工具、控制与记录 | 无 | 受理任务、控制原任务或保存后确认 |
 
-用户输入“生成周报”时，Route 只需返回 `{"tags":["周报"]}`。后台任务返回“周报已生成”时，Route 可返回 `{"tags":["周报"],"action":"output"}`。用户看到原任务的“周报已生成”。
+[标签](../furica-orchestrator/src/prompts/application.rs)优先使用具体任务或对象。追问复用原话题的标签，回调参考任务发起时的标签。Route 对后台结果返回 `{"tags":["周报"],"retain":true}`。
 
-| 动作 | 用户输出 | Main 队列 |
+| 动作 | 条件 | 处理 |
 |---|---|---|
-| `main` | 由 Main 处理 | 空闲时取队首，运行中标签集合完全一致可插队，其余先进先出 |
-| `output` | 展示一次原任务的公开结果 | 不入队 |
-| `ignore` | 只保留记录 | 不入队 |
+| `direct` | 与最近三条有效用户输入中的任一条共享至少一个标签 | 进入 Main，由 Furica 回复用户 |
+| `wait` | 未命中且 `retain=true` | 下一次同标签用户输入时优先注入上下文，随后按普通历史召回 |
+| `ignore` | 未命中且 `retain=false` | 丢弃事件正文和标签 |
+
+最近三条按消息序号取已完成且有标签的文字和语音输入。Main 空闲时取队首，运行中仅标签集合完全相同的输入可插队，其余按到达顺序等待。
 
 [SQLite](../furica-orchestrator/src/infrastructure/sqlite/journal.rs) 在同一事务保存标签、分发决定及队列变更。消息按接收顺序处理，以原 ID 去重。恢复时只调度未消费的 Main 输入。打断、播放反馈与保存确认独立于 Route。
 
@@ -44,7 +46,7 @@ Router 先匹配事件类型和任务用途。需要语义判断时，提交一�
 |---|---|
 | 文字与有效转写、回复补标 | [routing.rs](../furica-orchestrator/tests/routing.rs) |
 | Main 插队、排队、恢复与打断 | [primary.rs](../furica-orchestrator/tests/primary.rs) |
-| 三种动作、无效响应、直接输出与刷新 | [background.rs](../furica-orchestrator/tests/primary/background.rs) |
+| 三条输入窗口、等待与丢弃、无效响应 | [background.rs](../furica-orchestrator/tests/primary/background.rs) |
 | 保存失败、幂等交付与入队回滚 | [storage.rs](../furica-orchestrator/tests/storage.rs) |
 | 异步查询、权限与普通问题 | [acp.rs](../furica-orchestrator/tests/primary/acp.rs) |
 | Shell 事件与答复 | [ui.test.mjs](../furica-shell/tests/ui.test.mjs) |

@@ -51,8 +51,10 @@ pub enum MessageCategory {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageRoute {
-    Main,
-    Output,
+    // Older journals keep their original queue receipts and already displayed outputs.
+    #[serde(alias = "main", alias = "output")]
+    Direct,
+    Wait,
     Ignore,
 }
 

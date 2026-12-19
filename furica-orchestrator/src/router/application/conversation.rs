@@ -77,25 +77,11 @@ impl Router {
         self.receive_messages(&manager).await?;
         let decision = self.decide(message.id, category).await?;
         let input = message.id;
-        let public = match (decision.action, &content) {
-            (MessageRoute::Output, ModelMessage::ExecutionContext(event)) => {
-                Some(public_text(event).ok_or_else(|| {
-                    Error::new("missing_output", "background task has no public result")
-                })?)
-            }
-            (MessageRoute::Output, _) => return Err(Error::conflict()),
-            _ => None,
-        };
         manager.route_message(input, category, decision.tags.clone(), decision.action)?;
         self.receive_messages(&manager).await?;
         match decision.action {
-            MessageRoute::Ignore => Ok(()),
-            MessageRoute::Output => {
-                let text = public.ok_or_else(Error::conflict)?;
-                self.emit(json!({"kind":"transcript","user":false,"message_id":input,"text":text,"snapshot":true,"final_chunk":true}));
-                Ok(())
-            }
-            MessageRoute::Main => {
+            MessageRoute::Wait | MessageRoute::Ignore => Ok(()),
+            MessageRoute::Direct => {
                 match content {
                     ModelMessage::User(text) => self.emit(json!({"kind":"transcript","user":true,"message_id":input,"text":text,"final_chunk":true})),
                     ModelMessage::ExecutionContext(event) if event.get("subtask_completed").is_some() => {
@@ -163,7 +149,13 @@ impl Router {
         let TaskResult::Model(response) = self.wait_routed_task(task).await? else {
             return Err(Error::conflict());
         };
-        Decision::parse(&response.message.text(), category)
+        let recent = if category == MessageCategory::Event {
+            self.database(move |store| store.recent_user_tags(input, 3))
+                .await?
+        } else {
+            BTreeSet::new()
+        };
+        Decision::parse(&response.message.text(), category, &recent)
     }
 
     pub(in crate::router) async fn resume_waiting(self: &Arc<Self>) {
