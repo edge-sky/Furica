@@ -70,8 +70,8 @@ v9 清理旧 Agent 记录，保留主对话与配置。每次 Agent 调用记录
 版本 4 的模型目录直接迁移。旧单模型配置按原端点、模型名和凭证转换为默认供应商及模型。
 直接修改数据库只改变保存配置，不会立即更新运行实例；显式 reload 才应用。
 工作区、模型、STT/TTS、ACP、提示词以及相关运行限制支持整体重建。更换工作区时先检查新目录，应用时结束旧任务和语音通道，后续任务使用新目录。
-修改 `limits.channel_capacity` 或 `limits.context_max_bytes` 时，整次更新被拒绝，返回 `restart_required` 和具体字段。
-显式 reload 遇到这些变化也会拒绝应用，但不撤销外部已经写入的 SQL。
+Shell 的 `update_configuration` 与显式 reload 若改变 `limits.channel_capacity` 或 `limits.context_max_bytes`，整次更新被拒绝，返回 `restart_required` 和具体字段，不保存本次其他改动。
+显式 reload 遇到这些变化也会拒绝应用，但不撤销外部已经写入的 SQL。Main 的 `edit_config` 可以单独校验并写入这两项，当前进程不应用，重启后新进程从 SQLite 读取。
 凭证直接从本次配置读取；供应商配置使用 `api_key`。
 更换模型后保留历史的通用消息。协议专属 continuation 由供应商 ID、协议、地址、模型与协议设置自动标识来源；来源不兼容时，Orchestrator 为新任务移除旧 continuation 及依赖它的推理摘要。
 启动时校验配置、加载选中能力和本地文件；云端连接/账号是否有效仍需真实调用验证。
@@ -82,7 +82,7 @@ v9 清理旧 Agent 记录，保留主对话与配置。每次 Agent 调用记录
 
 Main 直接调用 `list_config`、`read_config`、`edit_config`、`list_directory`、`read_file` 和 `search_files`。子任务不提供这些工具。
 
-数据目录中的 `config-items.toml` 定义可编辑项；文件不存在时使用随包的 `reply_model` 与 `route_model`。`options` 与 `options_from` 互斥。静态白名单写成 `options = [{provider = "...", model = "..."}]`，`options_from = "models"` 表示当前目录中的模型。列出和保存时只保留目录里仍然存在、且被该项允许的 `{provider, model}`。绑定无法编辑的规则不会列出。`edit_config` 只改模型选择并热发布：当前任务保持提交时的模型，后续任务使用新值。成功发布沿用 `configuration_changed`。
+数据目录中的 `config-items.toml` 定义可查询项；文件不存在时使用随包定义，内容与旧默认相同的文件不改写，自定义文件保持原样。只有与程序绑定且规则匹配的项会列出。`list_config` 返回访问方式、生效时机、pending 和允许的输入，不重复模型目录或 ACP 参数；`read_config` 返回具体值。供应商目录过大时，`target` 为供应商 id 会返回有界模型 ID 并标明截断，为 `供应商/模型` 时返回该模型。`edit_config` 只提交要改的字段。模型选择使用 provider 与 model；只有 STT/TTS 不能改 provider。已有供应商可按 id 添加或删除未被引用的模型，不能整份替换目录，也不能改地址、命令、参数、工作区或密钥。模型改动热发布成功后 pending 为 false，当前任务仍用原模型。语音、ACP 和其余限制在启动项与运行配置一致时重新加载生效；若 `channel_capacity` 或 `context_max_bytes` 尚未应用，这些保存标为 restart，Shell 的 reload 仍会拒绝。这两项本身写入数据库后重启生效。热发布的 `configuration_changed` 使用 `applied` true；待重新加载或待重启的保存使用 `applied` false。
 
 工作区工具只接受相对路径，逐级打开且不跟随符号链接，不打开特殊文件。目录列举、文件名搜索和单页读取都有条目数、访问次数和字节上限；超过 1 MiB 的文本仍可从第一页读起。配置数据库、其 sqlite 附属文件、指向数据库的硬链接和 `.host.lock.sqlite3` 不出现在结果中。
 

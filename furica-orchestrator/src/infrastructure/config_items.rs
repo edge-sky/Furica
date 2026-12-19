@@ -8,18 +8,27 @@ use crate::{
 };
 use std::{collections::HashSet, io::Read, path::Path};
 
-const DEFAULT_ITEMS: &str = include_str!("../../config-items.toml");
+pub(crate) const DEFAULT_ITEMS: &str = include_str!("../../config-items.toml");
 const FILE_NAME: &str = "config-items.toml";
 const MAX_BYTES: usize = 1024 * 1024;
+/// The two-item file copied by builds before the full item list. Byte-identical copies use the shipped definition.
+const LEGACY_DEFAULT: &str = "# 数据目录里的同名文件会覆盖这份默认定义。\n# 同一项不能同时写 options 和 options_from。只有声明且程序已绑定的 key 可以读写。\n\n[[item]]\nkey = \"reply_model\"\ndescription = \"后续 Main 与子任务使用的回复模型。当前任务继续使用提交时的模型。\"\nedit = \"select\"\noptions_from = \"models\"\n\n[[item]]\nkey = \"route_model\"\ndescription = \"后续话题标签与后台分流使用的模型。当前任务继续使用提交时的模型。\"\nedit = \"select\"\noptions_from = \"models\"\n";
 
 pub(crate) fn load(data_dir: &Path) -> Result<Vec<Item>> {
     let path = data_dir.join(FILE_NAME);
     let source = match std::fs::File::open(&path) {
         Ok(file) => read_limited(file)?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => DEFAULT_ITEMS.to_owned(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return parse(DEFAULT_ITEMS);
+        }
         Err(_) => return Err(invalid()),
     };
-    parse(&source)
+    // A byte-identical old default is the shipped definition. The file is not rewritten.
+    if source == LEGACY_DEFAULT {
+        parse(DEFAULT_ITEMS)
+    } else {
+        parse(&source)
+    }
 }
 
 pub(crate) fn parse(source: &str) -> Result<Vec<Item>> {
@@ -108,6 +117,21 @@ pub(crate) fn parse(source: &str) -> Result<Vec<Item>> {
                     return Err(invalid());
                 }
                 Rule::Models { allowed: None }
+            }
+            "readonly" | "document" => {
+                if has_options
+                    || has_from
+                    || table.contains_key("max_length")
+                    || table.contains_key("minimum")
+                    || table.contains_key("maximum")
+                {
+                    return Err(invalid());
+                }
+                if edit == "readonly" {
+                    Rule::Readonly
+                } else {
+                    Rule::Document
+                }
             }
             "select" if has_options && !has_from => {
                 if table.contains_key("max_length")
@@ -214,18 +238,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_file_exposes_the_whole_catalog_for_both_model_bindings() {
+    fn default_file_binds_the_full_non_secret_surface() {
         let items = parse(DEFAULT_ITEMS).unwrap();
         assert_eq!(
             items
                 .iter()
                 .map(|item| item.key.as_str())
                 .collect::<Vec<_>>(),
-            ["reply_model", "route_model"]
+            [
+                "workspace",
+                "default_model",
+                "reply_model",
+                "route_model",
+                "clarify_model",
+                "summary_model",
+                "description_judgment_model",
+                "description_model",
+                "providers",
+                "vad",
+                "stt",
+                "tts",
+                "acp",
+                "acp_fallbacks",
+                "limits",
+            ]
         );
+        assert!(matches!(items[0].rule, Rule::Readonly));
+        assert!(items.iter().any(|item| matches!(item.rule, Rule::Document)));
         assert!(
             items
                 .iter()
+                .filter(|item| item.key.ends_with("_model"))
                 .all(|item| matches!(item.rule, Rule::Models { allowed: None }))
         );
     }
@@ -239,6 +282,8 @@ mod tests {
             "[[item]]\nkey='theme'\ndescription='Theme'\nedit='text'\noptions=[{provider='test',model='fast'}]\n",
             "[[item]]\nkey='theme'\ndescription='Theme'\nedit='number'\noptions_from='models'\n",
             "[[item]]\nkey='theme'\ndescription='Theme'\nedit='boolean'\nminimum=1\n",
+            "[[item]]\nkey='workspace'\ndescription='路径'\nedit='readonly'\noptions_from='models'\n",
+            "[[item]]\nkey='limits'\ndescription='限制'\nedit='document'\nmaximum=1\n",
             "[[item]]\nkey='reply_model'\ndescription='A'\nedit='select'\noptions_from='models'\n[[item]]\nkey='reply_model'\ndescription='B'\nedit='select'\noptions_from='models'\n",
             "extra=true\n[[item]]\nkey='theme'\ndescription='Theme'\nedit='boolean'\n",
         ] {
@@ -275,12 +320,33 @@ mod tests {
     #[test]
     fn missing_file_uses_the_bundle_and_a_present_file_is_bounded() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(load(dir.path()).unwrap().len(), 2);
+        assert_eq!(load(dir.path()).unwrap().len(), 15);
         let path = dir.path().join(FILE_NAME);
         std::fs::write(&path, "not toml [[[").unwrap();
         assert!(load(dir.path()).is_err());
         let file = std::fs::File::create(&path).unwrap();
         file.set_len(MAX_BYTES as u64 + 2).unwrap();
         assert!(load(dir.path()).is_err());
+    }
+
+    #[test]
+    fn untouched_legacy_file_is_interpreted_and_any_other_file_stays() {
+        assert_eq!(LEGACY_DEFAULT.len(), 534);
+        assert_eq!(LEGACY_DEFAULT.matches("[[item]]").count(), 2);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        std::fs::write(&path, LEGACY_DEFAULT).unwrap();
+        assert_eq!(load(dir.path()).unwrap().len(), 15);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), LEGACY_DEFAULT);
+        let custom = "[[item]]\nkey='reply_model'\ndescription='只留一项'\nedit='select'\noptions=[{provider='test',model='fast'}]\n";
+        std::fs::write(&path, custom).unwrap();
+        let loaded = load(dir.path()).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), custom);
+        let mut tweaked = LEGACY_DEFAULT.to_owned();
+        tweaked.push('\n');
+        std::fs::write(&path, &tweaked).unwrap();
+        assert_eq!(load(dir.path()).unwrap().len(), 2);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), tweaked);
     }
 }

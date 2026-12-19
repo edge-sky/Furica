@@ -17,8 +17,8 @@ furica-orchestrator/src/
   facade/application/         嵌入式接口和查询投影
   router/domain.rs            事件、任务用途、分发决定和公开结果
   router/application/         事件处理、任务调度、工具声明与分发、问答与音频输入
-  configuration/application/  编排配置；items.rs 保存配置项规则和 reply/route 绑定
-  infrastructure/config_items.rs  有界读取并解析 config-items.toml
+  configuration/application/  编排配置；items/ 保存配置项规则、局部补丁、只读地址与非密钥绑定
+  infrastructure/config_items.rs  一次有界读取 config-items.toml；与旧默认字节相同的文件按随包定义解释，不改写自定义文件
   workspace.rs                工作区相对路径读取；不跟随符号链接，限制遍历和分页
   prompts/ports.rs            PromptStrategy 提示词构造接口
   prompts/application.rs      TemplateStrategy、模板选择、变量替换与字节限制

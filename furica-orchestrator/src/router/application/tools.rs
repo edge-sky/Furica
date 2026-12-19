@@ -222,24 +222,238 @@ pub(super) fn journal_message(
     match &mut message {
         ModelMessage::Assistant(assistant) => {
             for part in &mut assistant.content {
-                if let ModelContent::ToolCall(call) = part
-                    && matches!(call.name.as_str(), "prepare_run" | "answer_question")
-                    && let Some(args) = call.arguments.as_object_mut()
-                {
-                    args.remove("prompt");
-                    args.remove("content");
-                    assistant.continuation = None;
+                if let ModelContent::ToolCall(call) = part {
+                    if call.name == "edit_config" {
+                        retain_config_key(&mut call.arguments);
+                        assistant.continuation = None;
+                    }
+                    if matches!(call.name.as_str(), "prepare_run" | "answer_question")
+                        && let Some(args) = call.arguments.as_object_mut()
+                    {
+                        args.remove("prompt");
+                        args.remove("content");
+                        assistant.continuation = None;
+                    }
+                    scrub_secrets(&mut call.arguments);
                 }
             }
         }
-        ModelMessage::ToolResult {
-            result: Value::Object(result),
-            ..
-        } => {
-            result.remove("agent_history");
-            result.remove("pending_questions");
+        ModelMessage::ToolResult { result, .. } => {
+            if let Value::Object(object) = result {
+                object.remove("agent_history");
+                object.remove("pending_questions");
+            }
+            scrub_secrets(result);
         }
         _ => {}
     }
     message
+}
+
+fn retain_config_key(arguments: &mut Value) {
+    let Some(object) = arguments.as_object_mut() else {
+        *arguments = json!({});
+        return;
+    };
+    let key = object
+        .get("key")
+        .and_then(Value::as_str)
+        .filter(|key| crate::configuration::application::items::legal_key(key));
+    if let Some(key) = key {
+        let key = key.to_owned();
+        object.clear();
+        object.insert("key".into(), json!(key));
+    } else {
+        object.clear();
+    }
+}
+
+fn scrub_secrets(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map.iter_mut() {
+                if secret_field(key) {
+                    *child = json!({"configured": secret_configured(child)});
+                } else if key == "args"
+                    && let Some(redacted) =
+                        crate::configuration::application::items::redact_json_args(child)
+                {
+                    *child = redacted;
+                } else {
+                    scrub_secrets(child);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                scrub_secrets(item);
+            }
+        }
+        Value::String(text) => {
+            *text = crate::configuration::application::items::redact_text(text, &[]);
+        }
+        _ => {}
+    }
+}
+
+fn secret_field(key: &str) -> bool {
+    let name: String = key
+        .chars()
+        .filter(|ch| *ch != '-' && *ch != '_')
+        .flat_map(|ch| ch.to_lowercase())
+        .collect();
+    matches!(
+        name.as_str(),
+        "apikey"
+            | "token"
+            | "secret"
+            | "password"
+            | "authorization"
+            | "accesstoken"
+            | "refreshtoken"
+    )
+}
+
+fn secret_configured(value: &Value) -> bool {
+    match value {
+        Value::String(text) => !text.is_empty(),
+        Value::Object(map) => map
+            .get("configured")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use furica_executor::text_model::{AssistantMessage, ModelContent, ModelMessage, ToolCall};
+
+    #[test]
+    fn journal_message_hides_secret_fields() {
+        let sentinel = "SENSITIVE-SENTINEL-VALUE";
+        let assistant = journal_message(ModelMessage::Assistant(AssistantMessage {
+            content: vec![ModelContent::ToolCall(ToolCall {
+                call_id: "edit".into(),
+                name: "edit_config".into(),
+                arguments: json!({
+                    "key": "api_key",
+                    "value": {
+                        "nested": [{"args": ["--token", sentinel], "token": sentinel}],
+                        "name": sentinel
+                    }
+                }),
+            })],
+            continuation: Some(furica_executor::text_model::ModelContinuation {
+                source: "test".into(),
+                data: json!([sentinel, {"nested": [sentinel]}]),
+            }),
+        }));
+        let legal = journal_message(ModelMessage::Assistant(AssistantMessage {
+            content: vec![ModelContent::ToolCall(ToolCall {
+                call_id: "limits".into(),
+                name: "edit_config".into(),
+                arguments: json!({
+                    "key": "limits",
+                    "value": {"max_history_messages": 20, "token": sentinel}
+                }),
+            })],
+            continuation: Some(furica_executor::text_model::ModelContinuation {
+                source: "test".into(),
+                data: json!(sentinel),
+            }),
+        }));
+        let prepared = journal_message(ModelMessage::Assistant(AssistantMessage {
+            content: vec![ModelContent::ToolCall(ToolCall {
+                call_id: "run".into(),
+                name: "prepare_run".into(),
+                arguments: json!({"prompt": "hidden", "api_key": "super-secret-key"}),
+            })],
+            continuation: None,
+        }));
+        let result = journal_message(ModelMessage::ToolResult {
+            call_id: "edit".into(),
+            result: json!({
+                "api_key": sentinel,
+                "agent_history": ["secret"],
+                "endpoint": format!("https://stt.example/v1?token={sentinel}&model=fast"),
+                "args": ["--token", sentinel, "keep"],
+                "note": format!("Authorization: Bearer {sentinel}"),
+                "model": "fast",
+                "voice": "alloy",
+                "resource_id": "res-1",
+                "agent_id": "backup",
+                "ok": true
+            }),
+        });
+        let text = format!(
+            "{}{}{}{}",
+            serde_json::to_string(&assistant).unwrap(),
+            serde_json::to_string(&legal).unwrap(),
+            serde_json::to_string(&prepared).unwrap(),
+            serde_json::to_string(&result).unwrap()
+        );
+        assert!(!text.contains(sentinel));
+        assert!(!text.contains("super-secret-key"));
+        assert!(!text.contains("hidden"));
+        assert!(!text.contains("agent_history"));
+        assert!(text.contains("model=fast"));
+        assert!(text.contains("alloy"));
+        assert!(text.contains("res-1"));
+        assert!(text.contains("backup"));
+        assert!(text.contains("keep"));
+        let ModelMessage::Assistant(assistant) = assistant else {
+            panic!("assistant");
+        };
+        let ModelContent::ToolCall(edit) = &assistant.content[0] else {
+            panic!("edit");
+        };
+        assert!(edit.arguments.get("value").is_none());
+        assert!(edit.arguments.get("key").is_none());
+        assert!(assistant.continuation.is_none());
+        assert_eq!(edit.call_id, "edit");
+        let ModelMessage::Assistant(legal) = legal else {
+            panic!("legal");
+        };
+        let ModelContent::ToolCall(limits) = &legal.content[0] else {
+            panic!("limits");
+        };
+        assert_eq!(limits.arguments["key"], "limits");
+        assert!(limits.arguments.get("value").is_none());
+        assert!(legal.continuation.is_none());
+    }
+
+    #[test]
+    fn journal_redaction_preserves_unmatched_whitespace() {
+        let text = "speak:  hello\n  path: /tmp/my  file.txt\n\t--token super-secret-key\nkeep  \n";
+        let expected = "speak:  hello\n  path: /tmp/my  file.txt\n\t--token [redacted]\nkeep  \n";
+        let call = journal_message(ModelMessage::Assistant(AssistantMessage {
+            content: vec![ModelContent::ToolCall(ToolCall {
+                call_id: "read".into(),
+                name: "read_file".into(),
+                arguments: json!({"note": text}),
+            })],
+            continuation: Some(furica_executor::text_model::ModelContinuation {
+                source: "kept".into(),
+                data: json!(text),
+            }),
+        }));
+        let ModelMessage::Assistant(assistant) = call else {
+            panic!("assistant");
+        };
+        let ModelContent::ToolCall(call) = &assistant.content[0] else {
+            panic!("call");
+        };
+        assert_eq!(call.arguments["note"], expected);
+        assert_eq!(assistant.continuation.as_ref().unwrap().data, json!(text));
+        let result = journal_message(ModelMessage::ToolResult {
+            call_id: "read".into(),
+            result: json!({"text": text, "ok": true}),
+        });
+        let ModelMessage::ToolResult { result, .. } = result else {
+            panic!("result");
+        };
+        assert_eq!(result["text"], expected);
+    }
 }

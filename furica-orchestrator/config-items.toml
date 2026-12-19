@@ -1,14 +1,85 @@
 # 数据目录里的同名文件会覆盖这份默认定义。
 # 同一项不能同时写 options 和 options_from。只有声明且程序已绑定的 key 可以读写。
+# edit = "readonly" 只可查询。edit = "document" 使用该项绑定的固定结构，不能凭 TOML 增加字段。
+
+[[item]]
+key = "workspace"
+description = "工作区路径，只读。请在设置页修改。"
+edit = "readonly"
+
+[[item]]
+key = "default_model"
+description = "默认文本模型。当前任务仍用提交时的模型，后续任务使用新值。静态白名单不能用 null 清除到未允许的模型。"
+edit = "select"
+options_from = "models"
 
 [[item]]
 key = "reply_model"
-description = "后续 Main 与子任务使用的回复模型。当前任务继续使用提交时的模型。"
+description = "回复模型覆盖。当前任务仍用提交时的模型，后续任务使用新值。设为 null 会清除覆盖；静态白名单不能因此落到未允许的默认模型。"
 edit = "select"
 options_from = "models"
 
 [[item]]
 key = "route_model"
-description = "后续话题标签与后台分流使用的模型。当前任务继续使用提交时的模型。"
+description = "话题标签与后台分流的模型覆盖。当前任务仍用提交时的模型。设为 null 会清除覆盖并恢复默认模型。"
 edit = "select"
 options_from = "models"
+
+[[item]]
+key = "clarify_model"
+description = "澄清用途的模型覆盖。当前任务仍用提交时的模型。设为 null 会清除覆盖并恢复默认模型。"
+edit = "select"
+options_from = "models"
+
+[[item]]
+key = "summary_model"
+description = "摘要用途的模型覆盖。当前任务仍用提交时的模型。设为 null 会清除覆盖并恢复默认模型。"
+edit = "select"
+options_from = "models"
+
+[[item]]
+key = "description_judgment_model"
+description = "描述判断用途的模型覆盖。当前任务仍用提交时的模型。设为 null 会清除覆盖并恢复默认模型。"
+edit = "select"
+options_from = "models"
+
+[[item]]
+key = "description_model"
+description = "描述用途的模型覆盖。当前任务仍用提交时的模型。设为 null 会清除覆盖并恢复默认模型。"
+edit = "select"
+options_from = "models"
+
+[[item]]
+key = "providers"
+description = "按 id 修改已有供应商的名称、协议、超时和 API 版本。model 修改已有模型；add_model 添加模型；remove_model 删除未被引用的模型。不能替换整份目录，不能增删供应商，也不能改 base_url 或密钥。目录很大时用 target 读取有界模型 ID，再用供应商/模型 id 读取单个模型。"
+edit = "document"
+
+[[item]]
+key = "vad"
+description = "语音活动检测的起声阈值、结束阈值和确认时间。未启用语音时也可查看和局部设置。启动项已应用时重新加载生效，否则与启动项一起在重启后生效。"
+edit = "document"
+
+[[item]]
+key = "stt"
+description = "当前语音识别的非地址字段：本地模型路径，或云模型名和资源 ID。不能新建、删除或更换 provider，也不能修改 endpoint 或密钥。启动项已应用时重新加载生效，否则重启后生效。"
+edit = "document"
+
+[[item]]
+key = "tts"
+description = "当前语音合成的模型名、音色和资源 ID。不能新建、删除或更换 provider，也不能修改 endpoint 或密钥。启动项已应用时重新加载生效，否则重启后生效。"
+edit = "document"
+
+[[item]]
+key = "acp"
+description = "主 ACP 的 Agent ID、认证方式和四项超时。command 与 args 只读，参数中的凭证会脱敏。不能新建或删除。启动项已应用时重新加载生效，否则重启后生效。"
+edit = "document"
+
+[[item]]
+key = "acp_fallbacks"
+description = "按 index 或 agent_id 修改一条备选 ACP 的认证方式和超时。command 与 args 只读。不能增删、重排或重输整份列表。启动项已应用时重新加载生效，否则重启后生效。"
+edit = "document"
+
+[[item]]
+key = "limits"
+description = "全部运行限制。只提交要改的字段。channel_capacity 和 context_max_bytes 写入后重启生效。其余字段在启动项已应用时重新加载；启动项仍未应用时也要等重启。"
+edit = "document"

@@ -1,7 +1,7 @@
 %% 范围：配置规则；对应 configuration/application 下现有职责模块。
 %% 边界契约：供应商 API Key 直接配置。
 %% 上层：../flow.mmd
-%% 依据：furica-orchestrator/src/configuration/application/mod.rs; furica-orchestrator/src/configuration/application/models.rs; furica-orchestrator/src/configuration/application/items.rs; furica-orchestrator/src/configuration/application/voice.rs; furica-orchestrator/src/configuration/application/validation.rs; furica-orchestrator/src/configuration/application/credentials.rs; furica-orchestrator/src/configuration/application/prompts.rs; furica-orchestrator/src/configuration/application/runtime.rs
+%% 依据：furica-orchestrator/src/configuration/application/mod.rs; furica-orchestrator/src/configuration/application/models.rs; furica-orchestrator/src/configuration/application/items/mod.rs; furica-orchestrator/src/configuration/application/voice.rs; furica-orchestrator/src/configuration/application/validation.rs; furica-orchestrator/src/configuration/application/credentials.rs; furica-orchestrator/src/configuration/application/prompts.rs; furica-orchestrator/src/configuration/application/runtime.rs
 %% 下钻：models.mmd; voice.mmd
 flowchart LR
     caller["外部：配置用例 / 任务能力选择"]:::external
@@ -11,7 +11,7 @@ flowchart LR
     prompts["prompts<br/>系统提示词设置"]
     runtime["runtime<br/>运行参数与限制"]
     validation["validation<br/>配置整体校验"]
-    items["items<br/>配置项规则与 reply/route 绑定"]
+    items["items<br/>配置项规则与只读绑定"]
     caller <-->|"校验请求与字段错误"| validation
     caller <-->|"按用途解析模型引用"| models
     caller <-->|"只读查询与赋值"| items

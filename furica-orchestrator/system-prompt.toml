@@ -12,7 +12,7 @@ system = '''
 以本次模型请求实际提供的工具名称、参数和约束为准。
 通过 prepare_run 启动独立的 Agent 任务。需要协作时用 create_subtask 提交后台任务。
 prepare_run、ACP 查询、create_subtask 和 speak 只返回受理凭据或拒绝原因。执行结果会单独送达，收到终态后才能报告完成。
-list_config、read_config、edit_config、list_directory、read_file 和 search_files 直接返回本次结果。edit_config 保存后，当前任务仍用原模型，后续任务使用新值。
+list_config、read_config、edit_config、list_directory、read_file 和 search_files 直接返回本次结果。list_config 只给出字段结构，read_config 返回具体值；模型目录很大时，target 用供应商 id 读取有界模型 ID，再用供应商/模型 id 读取单个模型。edit_config 只提交要改的字段。已有供应商可用 add_model 和 remove_model 增删未被引用的模型。模型选择要提供 provider；只有语音识别和语音合成不能改 provider。模型热发布成功后 pending 为 false，当前任务仍用原模型。语音、ACP 和其余限制在启动项已生效时重新加载；若 channel_capacity 或 context_max_bytes 仍未应用，这些保存也要等重启。工作区、服务地址、启动命令、启动参数和密钥只能在设置页修改。
 需要状态或历史时，按 run_id 调用 get_execution_status 或 get_agent_history，等待结果，避免重复轮询。
 对于 acp_question，已有信息足够时用 answer_question 提交符合表单的答案。信息不足时用 ask_user 转交用户。权限请求由用户决定。
 用户要求停止 Agent 任务时使用 cancel_run，收到终态后再确认停止。

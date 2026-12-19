@@ -29,7 +29,9 @@ impl Router {
             .map_err(|_| Error::storage())?
     }
 
-    /// Publish one model selection. Only `models` may change, so a live task keeps its model.
+    /// Save one bound configuration item without rebuilding the running task.
+    /// Model changes publish for later tasks. Startup fields stay saved until process restart.
+    /// Other changes stay saved until reload. Pending values are not copied into the live task.
     /// Like `update_configuration`, the write keeps running if the caller stops waiting.
     pub(super) async fn commit_model_edit(
         self: &Arc<Self>,
@@ -65,18 +67,41 @@ impl Router {
             .map_err(|_| {
                 Error::retryable("configuration_update_failed", "configuration worker failed")
             })??;
-        let mut config = current.config.clone();
-        let stored = items::assign(&mut config, &items, &key, &value)?;
-        config.validate()?;
-        let mut active = serde_json::to_value(&current.config).map_err(|_| Error::config())?;
-        let mut next = serde_json::to_value(&config).map_err(|_| Error::config())?;
-        active.as_object_mut().unwrap().remove("models");
-        next.as_object_mut().unwrap().remove("models");
-        if active != next {
-            return Err(Error::conflict());
+        let mut saved = self.saved_configuration().await?;
+        let snapshot = saved.clone();
+        let mut stored = items::assign(&mut saved, &current.config, &items, &key, &value)?;
+        let effect = stored
+            .get("effect")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        match effect.as_str() {
+            "later_tasks" => {
+                if Self::without_models(&snapshot)? != Self::without_models(&saved)? {
+                    return Err(Error::conflict());
+                }
+                self.publish_models(current, saved).await?;
+                // assign compared the pre-publish task. The models are live now, matching read_config.
+                if let Some(object) = stored.as_object_mut() {
+                    object.insert("pending".to_owned(), json!(false));
+                }
+                Ok(stored)
+            }
+            "reload" | "restart" => {
+                if snapshot.models != saved.models {
+                    return Err(Error::conflict());
+                }
+                // A pending startup value must not block this save or be treated as applied.
+                // Shell save and reload still reject those fields in `apply_configuration_locked`.
+                let store = self.config_store.clone();
+                tokio::task::spawn_blocking(move || store.save(&saved))
+                    .await
+                    .map_err(|_| Error::storage())??;
+                self.emit(json!({"kind":"configuration_changed","applied":false,"pending":effect}));
+                Ok(stored)
+            }
+            _ => Err(Error::conflict()),
         }
-        self.publish_models(current, config).await?;
-        Ok(stored)
     }
 
     async fn apply_configuration(
@@ -148,17 +173,19 @@ impl Router {
         current: Arc<crate::infrastructure::components::Components>,
         config: OrchestratorConfig,
     ) -> Result<()> {
-        let models = crate::infrastructure::components::build_models(&config.models)?;
+        // Keep unsaved speech, ACP and limits live. The saved document can already contain them.
+        let mut memory = current.config.clone();
+        memory.models = config.models.clone();
+        let models = crate::infrastructure::components::build_models(&memory.models)?;
         let instructions = crate::infrastructure::components::load_instructions(
-            &config,
+            &memory,
             self.config_store.directory(),
         )
         .await?;
-        let candidate = Arc::new(current.with_models(config, instructions, models));
+        let candidate = Arc::new(current.with_models(memory, instructions, models));
         let _admission = self.state.lock().await;
         let store = self.config_store.clone();
-        let resources = candidate.clone();
-        tokio::task::spawn_blocking(move || store.save(&resources.config))
+        tokio::task::spawn_blocking(move || store.save(&config))
             .await
             .map_err(|_| Error::storage())??;
         self.components.publish(candidate);
@@ -166,6 +193,15 @@ impl Router {
         self.resume_waiting().await;
         self.emit(json!({"kind":"configuration_changed","applied":true}));
         Ok(())
+    }
+
+    fn without_models(config: &OrchestratorConfig) -> Result<Value> {
+        let mut value = serde_json::to_value(config).map_err(|_| Error::config())?;
+        value
+            .as_object_mut()
+            .ok_or_else(Error::config)?
+            .remove("models");
+        Ok(value)
     }
 
     fn check_startup_configuration(&self, candidate: &OrchestratorConfig) -> Result<()> {

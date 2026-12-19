@@ -1,6 +1,9 @@
 //! Synchronous Main tools. Each call returns its result on the current tool exchange.
 use super::*;
-use crate::{configuration::application::items, infrastructure::config_items};
+use crate::{
+    configuration::application::{OrchestratorConfig, items},
+    infrastructure::config_items,
+};
 use furica_executor::text_model::ToolDefinition;
 
 pub(super) const NAMES: &[&str] = &[
@@ -18,20 +21,20 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
     vec![
         tool(
             "list_config",
-            "List editable configuration items, their descriptions, edit rules and current options. Secrets are omitted. Takes no arguments.",
+            "List configuration items with access, effect, pending and the allowed input fields. It does not include the model catalog, saved values or ACP arguments. Use read_config for one item. Workspace, service addresses, ACP command and args are read-only. At most 32 items; truncated marks items left out. Takes no arguments.",
             json!({}),
             json!([]),
         ),
         tool(
             "read_config",
-            "Read the effective value of one listed configuration key.",
-            json!({"key": key}),
+            "Read one listed key, including its saved value, allowed input, access, effect and pending state. For providers, optional target is a provider id or provider/model id. A large provider returns bounded model ids and marks truncation; one model id still returns that model. Secrets appear only as {\"configured\":true|false}.",
+            json!({"key": key, "target": {"type":"string","minLength":1,"maxLength":512,"description":"Optional provider id, or provider id/model id."}}),
             json!(["key"]),
         ),
         tool(
             "edit_config",
-            "Validate, save and return the stored value of one listed key. reply_model and route_model take {\"provider\",\"model\"} from the latest list_config options. The running task keeps its model; later tasks use the saved value.",
-            json!({"key": key, "value": {"description":"Value allowed by the item's edit rule."}}),
+            "Save one writable key. Send only the fields to change. Model selections are {\"provider\",\"model\"}; null clears an override only when the fallback is allowed. On an existing provider, send id with name, protocol, connect_timeout_ms, version, model, add_model, or remove_model. add_model and remove_model change one model id and keep the rest; a referenced model cannot be removed. Do not replace the provider list or the models array, and do not add or remove a provider. Only stt and tts reject a provider field. Do not send base_url, endpoint, command, args, workspace, or api_key. A hot-published model edit is not pending. Speech, ACP, and other limits reload unless a startup field is still unapplied, in which case they stay pending until restart. channel_capacity and context_max_bytes are saved with effect restart. The running task keeps its model.",
+            json!({"key": key, "value": {"description":"Value allowed by the item's edit rule. Null clears a model override."}}),
             json!(["key", "value"]),
         ),
         tool(
@@ -77,8 +80,9 @@ impl Router {
             }
             "read_config" => {
                 let key = required_string(&args, "key")?;
-                reject_unknown(&args, &["key"])?;
-                self.read_config(&key).await
+                let target = optional_string(&args, "target")?;
+                reject_unknown(&args, &["key", "target"])?;
+                self.read_config(&key, target.as_deref()).await
             }
             "edit_config" => {
                 let key = required_string(&args, "key")?;
@@ -121,14 +125,14 @@ impl Router {
 
     async fn list_config(&self) -> Result<Value> {
         let items = load_config_items(self).await?;
-        let current = self.components.current();
-        items::list(&current.config.models, &items)
+        let (saved, live) = saved_and_live(self).await?;
+        items::list(&saved, &live, &items)
     }
 
-    async fn read_config(&self, key: &str) -> Result<Value> {
+    async fn read_config(&self, key: &str, target: Option<&str>) -> Result<Value> {
         let items = load_config_items(self).await?;
-        let current = self.components.current();
-        items::read(&current.config.models, &items, key)
+        let (saved, live) = saved_and_live(self).await?;
+        items::read(&saved, &live, &items, key, target)
     }
 
     async fn edit_config(self: &Arc<Self>, key: String, value: Value) -> Result<Value> {
@@ -145,6 +149,12 @@ impl Router {
             .await
             .map_err(|_| Error::new("invalid_tool", "workspace tool failed"))?
     }
+}
+
+async fn saved_and_live(router: &Router) -> Result<(OrchestratorConfig, OrchestratorConfig)> {
+    let saved = router.saved_configuration().await?;
+    let live = router.components.current().config.clone();
+    Ok((saved, live))
 }
 
 async fn load_config_items(router: &Router) -> Result<Vec<items::Item>> {
@@ -169,6 +179,18 @@ fn required_string(value: &Value, key: &str) -> Result<String> {
         .filter(|text| !text.contains('\0'))
         .map(str::to_owned)
         .ok_or_else(|| Error::new("invalid_tool", "invalid tool arguments"))
+}
+
+fn optional_string(value: &Value, key: &str) -> Result<Option<String>> {
+    match value.get(key) {
+        None => Ok(None),
+        Some(Value::String(text))
+            if !text.is_empty() && text.len() <= 512 && !text.contains('\0') =>
+        {
+            Ok(Some(text.clone()))
+        }
+        Some(_) => Err(Error::new("invalid_tool", "invalid tool arguments")),
+    }
 }
 
 fn optional_u64(value: &Value, key: &str) -> Result<Option<u64>> {

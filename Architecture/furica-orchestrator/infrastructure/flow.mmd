@@ -8,7 +8,7 @@ flowchart LR
     sqlite["sqlite<br/>配置、主对话 与任务记录"]
     audio["audio<br/>PCM 分段与有界输出队列"]
     prompts["prompts<br/>提示词 TOML 读取"]
-    config_items["config_items<br/>有界读取并解析 config-items.toml"]
+    config_items["config_items<br/>配置项定义"]
     adapters["外部：Adapters / Local"]:::external
     caller <-->|"装配、当前实例与生命周期资源"| components
     caller <-->|"事务读写与确认结果"| sqlite
