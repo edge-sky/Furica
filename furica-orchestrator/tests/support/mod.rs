@@ -27,6 +27,20 @@ use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+pub fn timed_input(prompt: &str) -> (jiff::Zoned, &str) {
+    let (time, text) = prompt.split_once('\n').expect("missing user input time");
+    let local = time
+        .strip_prefix("用户输入时间：")
+        .unwrap()
+        .parse::<jiff::Zoned>()
+        .unwrap();
+    (local, text)
+}
+
+pub fn input_text(prompt: &str) -> &str {
+    timed_input(prompt).1
+}
+
 pub fn config(dir: &Path) -> OrchestratorConfig {
     serde_json::from_value(json!({
         "workspace":dir,"models":{"providers":[{"id":"test","name":"Test provider","protocol":"openai_compatible",

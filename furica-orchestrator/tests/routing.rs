@@ -143,7 +143,7 @@ async fn audio_is_recognized_as_a_executor_task_and_capture_continues_during_pla
         Components::new(
             config,
             Some("business".into()),
-            Some(model),
+            Some(model.clone()),
             Some(capture.clone()),
             Some(Arc::new(Speech)),
             vec![],
@@ -190,6 +190,8 @@ async fn audio_is_recognized_as_a_executor_task_and_capture_continues_during_pla
         .await
         .unwrap()
         .unwrap();
+    assert!(matches!(model.calls.lock().unwrap()[1].messages.last(),
+        Some(ModelMessage::User(s)) if input_text(s) == "recognized speech"));
     let recognized = capture.0.lock().unwrap()[0].clone();
     assert!(recognized.len() > 512);
     assert!(
@@ -290,13 +292,38 @@ async fn tag_template_edits_apply_at_the_next_input() {
             .contains(dir.path().to_str().unwrap())
     );
     assert!(
-        matches!(first.messages.last(),Some(ModelMessage::ExecutionContext(v)) if v["target"]["User"]=="literal {{workspace}}")
+        matches!(first.messages.last(),Some(ModelMessage::ExecutionContext(v)) if input_text(v["target"]["User"].as_str().unwrap())=="literal {{workspace}}")
     );
     std::fs::write(&path, "tag = '{{unknown}}'").unwrap();
     assert_eq!(
         host.input("bad prompt".into()).await.unwrap_err().code,
         "invalid_prompt"
     );
+    host.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn tag_reply_and_recall_keep_the_original_input_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Arc::new(Model::default());
+    let host = orchestrator(dir.path(), model.clone()).await;
+    host.input("first".into()).await.unwrap();
+    until(|| model.calls.lock().unwrap().len() == 3).await;
+    let original = host.query().await.unwrap().messages[0].created_at_ms;
+    host.input("second".into()).await.unwrap();
+    until(|| model.calls.lock().unwrap().len() == 6).await;
+    let calls = model.calls.lock().unwrap().clone();
+    let ModelMessage::User(first) = &calls[1].messages[0] else {
+        panic!("missing user input");
+    };
+    let (local, text) = timed_input(first);
+    assert_eq!(text, "first");
+    assert_eq!(local.timestamp().as_millisecond() as u64, original);
+    assert!(
+        matches!(&calls[0].messages[0], ModelMessage::ExecutionContext(v)
+        if v["target"]["User"] == first.as_str())
+    );
+    assert_eq!(calls[4].messages[0], calls[1].messages[0]);
     host.shutdown().await.unwrap();
 }
 
@@ -313,10 +340,10 @@ async fn tag_task_reads_only_the_ten_messages_before_its_target() {
     let target = &calls[18].messages;
     assert_eq!(target.len(), 11);
     assert!(
-        matches!(&target[0],ModelMessage::ExecutionContext(v) if v["history"]["User"]=="input 1")
+        matches!(&target[0],ModelMessage::ExecutionContext(v) if input_text(v["history"]["User"].as_str().unwrap())=="input 1")
     );
     assert!(
-        matches!(target.last(),Some(ModelMessage::ExecutionContext(v)) if v["target"]["User"]=="input 6")
+        matches!(target.last(),Some(ModelMessage::ExecutionContext(v)) if input_text(v["target"]["User"].as_str().unwrap())=="input 6")
     );
     host.shutdown().await.unwrap();
 }

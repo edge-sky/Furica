@@ -79,7 +79,8 @@ mod tests {
         let path = dir.path().join("system-prompt.toml");
         std::fs::write(&path, include_str!("../../system-prompt.toml")).unwrap();
         let rendered = load_system(dir.path(), Path::new("/work"), 256 * 1024).unwrap();
-        assert!(rendered.contains("Asia/Shanghai"));
+        assert!(rendered.contains(&crate::prompts::application::timezone_label()));
+        assert!(rendered.contains("用户输入时间"));
         assert!(rendered.contains("/work"));
         assert!(!rendered.contains("{{"));
         std::fs::write(path, "system = 'edited'").unwrap();

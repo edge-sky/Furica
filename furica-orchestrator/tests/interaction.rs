@@ -134,10 +134,9 @@ async fn react_memory_excludes_messages_without_matching_tags() {
             .iter()
             .find(|request| {
                 request.instructions.as_deref() == Some("business")
-                    && request
-                        .messages
-                        .iter()
-                        .any(|m| matches!(m,ModelMessage::User(t) if t=="private topic B"))
+                    && request.messages.iter().any(
+                        |m| matches!(m,ModelMessage::User(t) if input_text(t)=="private topic B"),
+                    )
             })
             .unwrap();
         assert!(

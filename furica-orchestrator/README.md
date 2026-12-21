@@ -103,9 +103,8 @@ system = '''
 渲染后的文本仍受 `limits.max_context_bytes` 约束，模型请求还会统一计算历史和工具定义的预算。
 
 运行时变量值与一次替换逻辑位于 `src/prompts/application.rs`，通过 `prompts::render_system` 构造系统提示词：
-`language` 默认“简体中文”，`timezone` 默认 `Asia/Shanghai`，`workspace` 来自现有 OrchestratorConfig。
-增加变量或调整默认语言/时区时只需修改 `runtime_variables`；变量值中的模板标记不会再次展开。
-这里的时区提示只影响模型解释时间的约定，不实现时钟或定时任务。
+`language` 默认“简体中文”，`timezone` 使用设备系统时区，无法获取时使用 UTC，`workspace` 来自 OrchestratorConfig。
+组装模型上下文时，每条用户输入在原文前单独一行标注输入时间，按当前系统时区换算消息的 `created_at_ms`。
 executor 继续接收渲染后的字符串，不读取 TOML 文件。工具参数和可用性仍以本次请求的实际工具定义为准。
 
 `OrchestratorConfig.instructions` 已移除，新的初始化 JSON 与配置 API 不再接受该字段。

@@ -157,7 +157,9 @@ async fn wait_survives_restart_and_only_a_matching_user_input_consumes_it() {
         );
         assert_eq!(consumed(), 0);
         let related = ask(&restored, &mut turns, "first A").await;
-        assert!(matches!(related.messages.last(), Some(ModelMessage::User(s)) if s=="first A"));
+        assert!(
+            matches!(related.messages.last(), Some(ModelMessage::User(s)) if support::input_text(s)=="first A")
+        );
         assert_eq!(
             serde_json::to_string(&related.messages)
                 .unwrap()
@@ -177,7 +179,7 @@ async fn wait_survives_restart_and_only_a_matching_user_input_consumes_it() {
         let calls = model.calls.lock().unwrap().clone();
         // Pending and ignored bodies must not affect classification, even for the matching input.
         for request in calls.iter().take_while(
-            |r| !matches!(r.messages.last(),Some(ModelMessage::User(s)) if s=="first A"),
+            |r| !matches!(r.messages.last(),Some(ModelMessage::User(s)) if support::input_text(s)=="first A"),
         ) {
             assert!(
                 !serde_json::to_string(&request.messages)
@@ -222,7 +224,9 @@ async fn legacy_main_and_output_remain_readable_without_replaying_the_result() {
             .any(|m| m.id == message.id)
     );
     let related = ask(&host, &mut turns, "first A").await;
-    assert!(matches!(related.messages.last(),Some(ModelMessage::User(s)) if s=="first A"));
+    assert!(
+        matches!(related.messages.last(),Some(ModelMessage::User(s)) if support::input_text(s)=="first A")
+    );
     assert!(
         serde_json::to_string(&related.messages)
             .unwrap()

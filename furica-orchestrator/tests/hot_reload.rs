@@ -86,7 +86,8 @@ async fn provider() -> (
             connections.spawn(async move {
                 let request = read_request(&mut socket).await;
                 if let Some(answer) = internal_answer(&request) { write_answer(&mut socket,&answer).await; return; }
-                let hold = request["messages"].as_array().unwrap().last().unwrap()["content"] == "hold";
+                let hold = request["messages"].as_array().unwrap().last().unwrap()["content"]
+                    .as_str().is_some_and(|s| s.ends_with("\nhold"));
                 tx.send(request).unwrap();
                 if hold {
                     socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").await.unwrap();

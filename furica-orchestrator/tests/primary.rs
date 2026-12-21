@@ -64,7 +64,7 @@ impl TextModel for Controlled {
                     }
                 })
                 .unwrap();
-            let tags = match target["User"].as_str() {
+            let tags = match target["User"].as_str().map(support::input_text) {
                 Some("queued B") => json!(["shared", "B"]),
                 Some("queued C") => json!(["C"]),
                 Some("first A") => json!(["A", "shared"]),
@@ -250,7 +250,7 @@ async fn concurrent_input_steers_one_primary_and_interruption_only_suppresses_ol
                 .request
                 .messages
                 .iter()
-                .any(|m| matches!(m,ModelMessage::User(s) if s == text))
+                .any(|m| matches!(m,ModelMessage::User(s) if support::input_text(s) == text))
         );
     }
     continued.answer("new answer");
@@ -599,13 +599,9 @@ async fn cancelled_or_failed_primary_does_not_prevent_a_successor() {
         let successor = primary(&orchestrator).await;
         assert_ne!(successor, id);
         let successor_turn = next(&mut turns).await;
-        assert!(
-            successor_turn
-                .request
-                .messages
-                .iter()
-                .any(|m| matches!(m,ModelMessage::User(text) if text == "successor"))
-        );
+        assert!(successor_turn.request.messages.iter().any(
+            |m| matches!(m,ModelMessage::User(text) if support::input_text(text) == "successor")
+        ));
         successor_turn.answer("done");
         terminal(&orchestrator, successor).await;
         orchestrator.shutdown().await.unwrap();
@@ -662,7 +658,7 @@ async fn exact_tags_steer_past_fifo_and_queued_input_loads_the_new_result() {
             .iter()
             .filter_map(|m| {
                 if let ModelMessage::User(s) = m {
-                    Some(s.clone())
+                    Some(support::input_text(s).to_owned())
                 } else {
                     None
                 }
@@ -701,7 +697,7 @@ async fn restart_resumes_waiting_input_without_replaying_consumed_main() {
     let (host, _, mut turns) = fixture(dir.path(), false, 128).await;
     let resumed = next(&mut turns).await;
     assert!(
-        matches!(resumed.request.messages.last(),Some(ModelMessage::User(text)) if text=="queued B")
+        matches!(resumed.request.messages.last(),Some(ModelMessage::User(text)) if support::input_text(text)=="queued B")
     );
     let task = primary(&host).await;
     resumed.answer("resumed");

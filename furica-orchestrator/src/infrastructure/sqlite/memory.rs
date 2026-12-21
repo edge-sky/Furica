@@ -1,6 +1,9 @@
 //! Global message memory. The journal sequence preserves global admission order.
 use super::{JournalStore, connection};
-use crate::{Error, Result};
+use crate::{
+    Error, Result,
+    prompts::application::{local_timezone, user_input},
+};
 use furica_executor::{
     conversation::{Message, MessageCategory, MessageContent, TopicTags},
     text_model::{AssistantMessage, ModelContent, ModelMessage, message_size},
@@ -21,8 +24,11 @@ fn read(db: &rusqlite::Connection, id: Uuid) -> Result<Message> {
     serde_json::from_str(&document).map_err(|_| Error::storage())
 }
 
-fn content(message: &Message) -> Result<ModelMessage> {
+fn content(message: &Message, zone: &jiff::tz::TimeZone) -> Result<ModelMessage> {
     match &message.content {
+        MessageContent::Model(ModelMessage::User(text)) => {
+            user_input(text, message.created_at_ms, zone).map(ModelMessage::User)
+        }
         MessageContent::Model(ModelMessage::Assistant(a)) => {
             Ok(ModelMessage::Assistant(AssistantMessage {
                 content: vec![ModelContent::Text(a.text())],
@@ -127,7 +133,8 @@ impl JournalStore {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
         let message = read(&tx, target)?;
-        let mut target_content = content(&message)?;
+        let zone = local_timezone();
+        let mut target_content = content(&message, &zone)?;
         if classify {
             target_content = ModelMessage::ExecutionContext(
                 json!({"target":target_content,"category":message.category,"tags":message.tags}),
@@ -205,7 +212,9 @@ impl JournalStore {
                 {
                     continue;
                 }
-                let Ok(m) = content(&old) else { continue };
+                let Ok(m) = content(&old, &zone) else {
+                    continue;
+                };
                 let m = if classify {
                     ModelMessage::ExecutionContext(json!({"history":m,"tags":old.tags}))
                 } else {

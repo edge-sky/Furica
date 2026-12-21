@@ -9,13 +9,14 @@ mod tests {
     #[test]
     fn replacement_preserves_multiline_text_and_does_not_expand_values() {
         let workspace = Path::new("/projects/{{language}}/项目");
+        let timezone = crate::prompts::application::timezone_label();
         assert_eq!(
             render_system(
                 "语言：{{ language }}\n时区：{{timezone}}\n目录：{{workspace}}\nJSON: {\"ok\": true}",
                 workspace,
                 1024,
             ).unwrap(),
-            "语言：简体中文\n时区：Asia/Shanghai\n目录：/projects/{{language}}/项目\nJSON: {\"ok\": true}"
+            format!("语言：简体中文\n时区：{timezone}\n目录：{}\nJSON: {{\"ok\": true}}", workspace.display())
         );
     }
 

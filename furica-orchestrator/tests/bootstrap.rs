@@ -58,7 +58,16 @@ async fn embedded_bootstrap_loads_adapter_and_restores_history_after_shutdown() 
             let instructions = request["messages"][0]["content"].as_str().unwrap();
             assert!(instructions.starts_with(expected));
             assert!(instructions.contains("简体中文"));
-            assert!(instructions.contains("Asia/Shanghai"));
+            let input = request["messages"].as_array().unwrap().last().unwrap()["content"]
+                .as_str()
+                .unwrap();
+            let (local, _) = support::timed_input(input);
+            let system = jiff::tz::TimeZone::try_system().unwrap_or(jiff::tz::TimeZone::UTC);
+            assert_eq!(local.offset(), system.to_offset(local.timestamp()));
+            if let Some(name) = system.iana_name() {
+                assert!(instructions.contains(name));
+                assert_eq!(local.time_zone().iana_name(), Some(name));
+            }
             assert!(!instructions.contains("{{"));
             write_answer(&mut socket, "hello from adapter").await;
         }

@@ -253,12 +253,13 @@ impl Router {
         let workspace = components.config.workspace.clone();
         let max_bytes = components.config.limits.max_context_bytes;
         tokio::task::spawn_blocking(move || {
+            use crate::prompts::application::{runtime_variables, timezone_label};
             let template = crate::infrastructure::prompts::load_router_template(&directory, name)?;
             let workspace = workspace.to_string_lossy();
             crate::prompts::render_router(
                 name,
                 template.as_deref(),
-                &crate::prompts::application::runtime_variables(&workspace),
+                &runtime_variables(&workspace, &timezone_label()),
                 max_bytes,
             )
         })
