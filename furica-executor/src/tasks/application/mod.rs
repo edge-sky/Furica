@@ -18,7 +18,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 enum Steering {
-    Message(ModelMessage),
+    User { text: String, created_at_ms: u64 },
+    Context(serde_json::Value),
     Input(Uuid),
 }
 
@@ -299,17 +300,20 @@ impl TaskScheduler {
         if instruction.trim().is_empty() || instruction.len() > 64 * 1024 {
             return Err(Error::Config("invalid steering instruction".into()));
         }
-        self.enqueue_steering(id, Steering::Message(ModelMessage::User(instruction)))
+        self.enqueue_steering(
+            id,
+            Steering::User {
+                text: instruction,
+                created_at_ms: crate::conversation::now_ms(),
+            },
+        )
     }
     /// Orchestrator events enter as context, rather than impersonating user input.
     pub fn steer_context(&self, id: Uuid, context: serde_json::Value) -> Result<()> {
         if crate::text_model::json_size(&context) > 64 * 1024 {
             return Err(Error::Config("invalid steering context".into()));
         }
-        self.enqueue_steering(
-            id,
-            Steering::Message(ModelMessage::ExecutionContext(context)),
-        )
+        self.enqueue_steering(id, Steering::Context(context))
     }
     pub fn steer_input(&self, id: Uuid, input: Uuid) -> Result<()> {
         self.enqueue_steering(id, Steering::Input(input))
@@ -584,7 +588,16 @@ async fn execute(
         let before_steering = request.messages.len();
         for instruction in instructions {
             match instruction {
-                Steering::Message(message) => {
+                Steering::User {
+                    text,
+                    created_at_ms,
+                } => {
+                    record(id, ModelMessage::User(text.clone()), callback, entry).await?;
+                    let prompt = callback.steering_prompt(text, created_at_ms)?;
+                    request.messages.push(ModelMessage::User(prompt));
+                }
+                Steering::Context(context) => {
+                    let message = ModelMessage::ExecutionContext(context);
                     record(id, message.clone(), callback, entry).await?;
                     request.messages.push(message);
                 }

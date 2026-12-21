@@ -332,7 +332,15 @@ async fn background_completion_is_saved_and_router_steers_the_running_primary() 
         })
         .unwrap();
     assert_eq!(primary(&orchestrator).await, id);
-    child.answer("child result");
+    orchestrator
+        .steer_task(child_id, "follow up".into())
+        .await
+        .unwrap();
+    child.answer("child step");
+    let continued_child = next(&mut turns).await;
+    assert!(matches!(continued_child.request.messages.last(),
+        Some(ModelMessage::User(s)) if support::input_text(s) == "follow up"));
+    continued_child.answer("child result");
     let routed = event(&mut events, "event_routed").await;
     assert_eq!(routed["primary_task_id"], id.to_string());
     assert_eq!(

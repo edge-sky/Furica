@@ -131,6 +131,10 @@ pub trait TaskCallback: Send + Sync {
     ) -> Result<Vec<ModelMessage>> {
         Ok(Vec::new())
     }
+    /// Format direct user steering for the model while keeping the recorded text intact.
+    fn steering_prompt(&self, text: String, _created_at_ms: u64) -> Result<String> {
+        Ok(text)
+    }
     /// Let the caller assemble newly available context at the steering boundary.
     async fn steering_context(&self, _task_id: Uuid) -> Result<Option<Value>> {
         Ok(None)

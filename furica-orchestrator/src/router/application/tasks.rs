@@ -81,6 +81,11 @@ impl TaskCallback for Callback {
         }
         Ok(messages)
     }
+    fn steering_prompt(&self, text: String, created_at_ms: u64) -> furica_executor::Result<String> {
+        use crate::prompts::application::{local_timezone, user_input};
+        user_input(&text, created_at_ms, &local_timezone())
+            .map_err(|e| furica_executor::Error::State(e.to_string()))
+    }
     async fn steering_context(&self, _id: Uuid) -> furica_executor::Result<Option<Value>> {
         let Some(answer) = &self.output.answer else {
             return Ok(None);
