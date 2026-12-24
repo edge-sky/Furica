@@ -685,7 +685,9 @@ async fn exact_tags_steer_past_fifo_and_queued_input_loads_the_new_result() {
     ));
     b.answer("B done");
     let c = next(&mut turns).await;
-    assert_eq!(users(&c), ["queued C"]);
+    // Recent-10 default loading includes earlier consumed inputs before C's sequence (first A, queued B),
+    // while steer A (higher sequence and disjoint tags) stays excluded.
+    assert_eq!(users(&c), ["first A", "queued B", "queued C"]);
     let task = primary(&host).await;
     c.answer("C done");
     terminal(&host, task).await;

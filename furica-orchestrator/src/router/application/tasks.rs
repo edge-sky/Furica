@@ -46,10 +46,14 @@ impl TaskCallback for Callback {
         let mut loaded = self.loaded.lock().await;
         let seen = loaded.clone();
         let classify = self.purpose == Purpose::Route;
-        let mut records = host
-            .database(move |s| s.load_memory(input, classify, &seen, limit, bytes))
+        let initial_main = self.purpose == Purpose::Main && steering.is_none();
+        let loaded_memory = host
+            .database(move |s| s.load_memory(input, classify, initial_main, &seen, limit, bytes))
             .await
             .map_err(|e| furica_executor::Error::State(e.to_string()))?;
+        let target_category = loaded_memory.target_category;
+        let has_long_term = loaded_memory.has_long_term;
+        let mut records = loaded_memory.messages;
         if self.purpose == Purpose::Main
             && let Some((_, target)) = records.last_mut()
         {
@@ -64,10 +68,17 @@ impl TaskCallback for Callback {
                     Err(furica_executor::Error::Cancelled)
                 };
             }
+            if target_category == MessageCategory::UserInput
+                && let Some(answer) = &self.output.answer
+            {
+                answer.record_user_input(input, steering.is_none());
+            }
         }
         let mut messages = Vec::with_capacity(records.len());
         for (id, m) in records {
-            loaded.insert(id);
+            if let Some(id) = id {
+                loaded.insert(id);
+            }
             messages.push(m);
         }
         if steering.is_none()
@@ -77,7 +88,8 @@ impl TaskCallback for Callback {
                 .unheard_context(&answer.tags)
                 .map_err(|e| furica_executor::Error::State(e.to_string()))?
         {
-            messages.insert(0, ModelMessage::ExecutionContext(unheard));
+            let position = usize::from(has_long_term);
+            messages.insert(position, ModelMessage::ExecutionContext(unheard));
         }
         Ok(messages)
     }
@@ -142,10 +154,13 @@ impl Router {
         ) {
             let _ = task.task_id.set(id);
         }
-        if matches!(
-            &event,
-            TaskEvent::State(_) | TaskEvent::Result(_) | TaskEvent::Error(_)
-        ) {
+        // Never persist raw coprocessing model output into task_runs before domain filtering.
+        let persist_task_event = match &event {
+            TaskEvent::State(_) | TaskEvent::Error(_) => true,
+            TaskEvent::Result(_) => !task.purpose.is_coprocessing(),
+            _ => false,
+        };
+        if persist_task_event {
             let persisted = event.clone();
 
             let purpose = task.purpose.name();
@@ -171,50 +186,53 @@ impl Router {
                 );
             }
             TaskEvent::Record { sequence, message } => {
-                let message = super::tools::journal_message(message);
-                let journal = message.clone();
-                self.database(move |store| store.receive_task(id, sequence, &journal))
-                    .await
-                    .map_err(failure)?;
-                if task.purpose == Purpose::Main
-                    && let Some(manager) = &task.manager
-                {
-                    let source = match &message {
-                        ModelMessage::Assistant(_) => MessageSource::Model {
-                            source: task.model_source.clone().unwrap_or_default(),
-                        },
-                        ModelMessage::User(_) => MessageSource::UserText,
-                        _ => MessageSource::Tool { name: None },
-                    };
-                    let state = if matches!(&message, ModelMessage::Assistant(_))
-                        && task.truncated.swap(false, Ordering::AcqRel)
+                // Keep scheduler acknowledgement without writing raw coprocessing output into task_records.
+                if !task.purpose.is_coprocessing() {
+                    let message = super::tools::journal_message(message);
+                    let journal = message.clone();
+                    self.database(move |store| store.receive_task(id, sequence, &journal))
+                        .await
+                        .map_err(failure)?;
+                    if task.purpose == Purpose::Main
+                        && let Some(manager) = &task.manager
                     {
-                        MessageState::Interrupted
-                    } else {
-                        MessageState::Complete
-                    };
-                    let stream_id = (task.purpose == Purpose::Main
-                        && matches!(&message, ModelMessage::Assistant(_)))
-                    .then(|| task.output.recorded_reply_id(id));
-                    let record = manager.append_sourced_message(
-                        source,
-                        message,
-                        state,
-                        stream_id,
-                        task.output
-                            .answer
-                            .as_ref()
-                            .map(|a| a.tags.clone())
-                            .unwrap_or_default(),
-                    )?;
-                    task.loaded.lock().await.insert(record.id);
-                    if record.role == furica_executor::conversation::MessageRole::Assistant {
-                        *task
-                            .last_assistant
-                            .lock()
-                            .map_err(|_| furica_executor::Error::Closed)? = Some(record.id);
+                        let source = match &message {
+                            ModelMessage::Assistant(_) => MessageSource::Model {
+                                source: task.model_source.clone().unwrap_or_default(),
+                            },
+                            ModelMessage::User(_) => MessageSource::UserText,
+                            _ => MessageSource::Tool { name: None },
+                        };
+                        let state = if matches!(&message, ModelMessage::Assistant(_))
+                            && task.truncated.swap(false, Ordering::AcqRel)
+                        {
+                            MessageState::Interrupted
+                        } else {
+                            MessageState::Complete
+                        };
+                        let stream_id = (task.purpose == Purpose::Main
+                            && matches!(&message, ModelMessage::Assistant(_)))
+                        .then(|| task.output.recorded_reply_id(id));
+                        let record = manager.append_sourced_message(
+                            source,
+                            message,
+                            state,
+                            stream_id,
+                            task.output
+                                .answer
+                                .as_ref()
+                                .map(|a| a.tags.clone())
+                                .unwrap_or_default(),
+                        )?;
+                        task.loaded.lock().await.insert(record.id);
+                        if record.role == furica_executor::conversation::MessageRole::Assistant {
+                            *task
+                                .last_assistant
+                                .lock()
+                                .map_err(|_| furica_executor::Error::Closed)? = Some(record.id);
+                        }
+                        self.receive_messages(manager).await.map_err(failure)?;
                     }
-                    self.receive_messages(manager).await.map_err(failure)?;
                 }
                 self.routing.scheduler.acknowledge(id, sequence)?;
             }
@@ -240,6 +258,11 @@ impl Router {
                 )?;
                 self.receive_messages(manager).await.map_err(failure)?;
                 let _ = output.result_message.set(input);
+                output.completed_reply.store(
+                    response.finish_reason == furica_executor::text_model::FinishReason::Complete
+                        && !output.interrupted.load(Ordering::Acquire),
+                    Ordering::Release,
+                );
                 task.output
                     .receive(self, id, TaskEvent::Result(TaskResult::Model(response)))
                     .await?;
@@ -249,6 +272,7 @@ impl Router {
                     task.purpose,
                     Purpose::Subtask { .. } | Purpose::Acp { .. } | Purpose::Query { .. }
                 ) => {}
+            _ if task.purpose.is_coprocessing() => {}
             output => task.output.receive(self, id, output).await?,
         }
         Ok(())
@@ -304,7 +328,9 @@ impl Router {
         let components = self.components.current();
         let model_purpose = match purpose {
             Purpose::Route => "route",
-            Purpose::Main | Purpose::Subtask { .. } => "reply",
+            Purpose::Main
+            | Purpose::Subtask { .. }
+            | Purpose::MemoryReview => "reply",
             _ => return Err(Error::conflict()),
         };
         let model = components.model_for(model_purpose).ok_or_else(|| {
@@ -356,7 +382,11 @@ impl Router {
             model,
             max_messages: limits.max_history_messages,
             max_context_bytes: limits.max_context_bytes,
-            max_rounds: 32,
+            max_rounds: if purpose.is_coprocessing() {
+                1
+            } else {
+                32
+            },
             timeout: Duration::from_millis(limits.inference_timeout_ms),
         };
         let task = self
@@ -489,7 +519,10 @@ impl Router {
         let cancelled = task.cancelled.clone();
         let router = self.clone();
         match task.purpose {
-            Purpose::Route | Purpose::Recognition | Purpose::History => {
+            Purpose::Route
+            | Purpose::MemoryReview
+            | Purpose::Recognition
+            | Purpose::History => {
                 if let Ok(mut sender) = task.done.lock()
                     && let Some(sender) = sender.take()
                 {
@@ -506,8 +539,15 @@ impl Router {
                 let completed = snapshot.state == furica_executor::tasks::TaskState::Completed;
                 tokio::spawn(async move {
                     if router.accepting().is_ok() {
+                        let review_cancel = cancelled.clone();
                         cancelled
-                            .run_until_cancelled(router.finish_main(id, output, manager, completed))
+                            .run_until_cancelled(router.finish_main(
+                                id,
+                                output,
+                                manager,
+                                completed,
+                                review_cancel,
+                            ))
                             .await;
                     }
                 });

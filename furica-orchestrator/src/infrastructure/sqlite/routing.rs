@@ -9,7 +9,9 @@ impl JournalStore {
             UPDATE main_inputs SET state='failed' WHERE state IN ('assigned','waiting') AND message_id IN
                 (SELECT id FROM messages WHERE json_type(document,'$.content.Model.ExecutionContext.acp_question') IS NOT NULL);
             UPDATE task_runs SET state='Cancelled', error='orchestrator restarted' WHERE state='Running';
-            CREATE TABLE IF NOT EXISTS task_records(task_id TEXT NOT NULL, sequence INTEGER NOT NULL, document TEXT NOT NULL, PRIMARY KEY(task_id,sequence));").map_err(|_| Error::storage())
+            CREATE TABLE IF NOT EXISTS task_records(task_id TEXT NOT NULL, sequence INTEGER NOT NULL, document TEXT NOT NULL, PRIMARY KEY(task_id,sequence));")
+            .map_err(|_| Error::storage())?;
+        super::super::long_term::create_tables(&db)
     }
     pub fn task_event(
         &self,

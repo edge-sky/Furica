@@ -1,23 +1,24 @@
-//! File-based skill storage: app-level (<data_dir>/skills) read-only and global (~/.agents/skills) read-only.
+//! File-based skill storage: app-level (<data_dir>/skills) read/write and global (~/.agents/skills) read-only.
 //! Symbolic links and path traversal are rejected at every directory component.
 use crate::{
     Error, Result,
     memory::domain::{
-        MAX_SKILL_BODY_BYTES,
+        ExtractedSkill, MAX_REVIEW_EXISTING_SKILLS_BYTES, MAX_SKILL_BODY_BYTES,
         MAX_SKILL_BODY_FRAMING_BYTES, MAX_SKILL_FILE_BYTES, MAX_SKILL_FRONTMATTER_BYTES,
         ParsedSkillFrontmatter, SkillDocument, SkillMetadata, SkillSource, normalize_skill_name,
-        parse_skill_frontmatter,
+        parse_skill_frontmatter, render_managed_skill_markdown,
     },
 };
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ffi::CStr,
     fs::File,
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader, Read, Write},
     os::fd::{AsFd, BorrowedFd, OwnedFd},
     path::{Path, PathBuf},
 };
+use uuid::Uuid;
 
 const MAX_DIR_VISITS: usize = 2_000;
 
@@ -51,6 +52,21 @@ pub(crate) fn list_global_skills(global_dir: &Path) -> Result<(Vec<SkillMetadata
     Ok((skills, truncated))
 }
 
+pub(crate) fn list_bounded_app_skills_for_review(data_dir: &Path) -> Result<Vec<SkillMetadata>> {
+    let (all_skills, _) = list_app_skills(data_dir)?;
+    let mut remaining = MAX_REVIEW_EXISTING_SKILLS_BYTES;
+    let mut selected = Vec::new();
+    for skill in all_skills {
+        let cost = skill.name.len() + skill.description.len() + 32;
+        if cost > remaining {
+            break;
+        }
+        remaining -= cost;
+        selected.push(skill);
+    }
+    Ok(selected)
+}
+
 pub(crate) fn has_app_skill(data_dir: &Path, normalized_name: &str) -> Result<bool> {
     has_skill_in_root(&data_dir.join("skills"), SkillSource::App, normalized_name)
 }
@@ -71,6 +87,121 @@ pub(crate) fn read_global_skill(
     normalized_name: &str,
 ) -> Result<Option<SkillDocument>> {
     read_skill_in_root(global_dir, SkillSource::Global, normalized_name)
+}
+
+/// Atomically persist auto-extracted skills into `<data_dir>/skills/<name>/SKILL.md`.
+/// Never touches global directories, never follows symlinks, and protects hand-written app files.
+pub(crate) fn write_managed_skills(data_dir: &Path, skills: &[ExtractedSkill]) -> Result<()> {
+    if skills.is_empty() {
+        return Ok(());
+    }
+    let skills_fd = ensure_app_skills_dir(data_dir)?;
+
+    // Inspect existing app skills (frontmatter-only) to find hand-written vs managed skills by name.
+    let mut existing_by_name: HashMap<String, (String, bool)> = HashMap::new();
+    let _ = walk_skills_fd(
+        duplicate_directory(skills_fd.as_fd())?,
+        SkillSource::App,
+        |dir_name, parsed, _| {
+            existing_by_name.insert(
+                normalize_skill_name(&parsed.metadata.name),
+                (dir_name.to_owned(), parsed.managed),
+            );
+            false
+        },
+    )?;
+
+    for skill in skills {
+        let normalized = normalize_skill_name(&skill.name);
+        let target_dir_name = match existing_by_name.get(&normalized) {
+            Some((_, false)) => {
+                // Hand-written app skill with the same name: protect it without failing the review.
+                continue;
+            }
+            Some((dir_name, true)) => dir_name.clone(),
+            None => normalized.clone(),
+        };
+
+        let rendered = render_managed_skill_markdown(skill)?;
+        write_managed_skill_atomic(skills_fd.as_fd(), &target_dir_name, rendered.as_bytes())?;
+        existing_by_name.insert(normalized, (target_dir_name, true));
+    }
+    Ok(())
+}
+
+fn ensure_app_skills_dir(data_dir: &Path) -> Result<OwnedFd> {
+    let canonical = std::fs::canonicalize(data_dir).map_err(|_| unavailable())?;
+    let parent_fd = open_directory_no_symlink(&canonical)?;
+    match rustix::fs::mkdirat(parent_fd.as_fd(), "skills", Mode::from_raw_mode(0o700)) {
+        Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+        Err(_) => return Err(Error::storage()),
+    }
+    open_child(parent_fd.as_fd(), "skills", true).map_err(|_| Error::storage())
+}
+
+fn write_managed_skill_atomic(
+    skills_fd: BorrowedFd<'_>,
+    dir_name: &str,
+    content: &[u8],
+) -> Result<()> {
+    if dir_name.is_empty()
+        || dir_name == "."
+        || dir_name == ".."
+        || dir_name.contains(['/', '\\', '\0'])
+    {
+        return Err(Error::new("invalid_skill", "invalid skill directory name"));
+    }
+    match rustix::fs::mkdirat(skills_fd, dir_name, Mode::from_raw_mode(0o700)) {
+        Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+        Err(_) => return Err(Error::storage()),
+    }
+    let dir_fd = open_child(skills_fd, dir_name, true).map_err(|_| Error::storage())?;
+
+    // Check existing SKILL.md directly via openat(O_NOFOLLOW): protect hand-written files and reject symlinks.
+    match rustix::fs::openat(
+        dir_fd.as_fd(),
+        "SKILL.md",
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    ) {
+        Ok(existing_fd) => {
+            let Some((parsed, _)) = open_skill_frontmatter(existing_fd, SkillSource::App) else {
+                // Existing non-Furica or malformed file: protect it from being overwritten.
+                return Ok(());
+            };
+            if !parsed.managed {
+                return Ok(());
+            }
+        }
+        Err(rustix::io::Errno::NOENT) => {}
+        Err(_) => return Err(Error::storage()),
+    }
+
+    let tmp_name = format!(".SKILL.md.tmp.{}", Uuid::new_v4());
+    let tmp_fd = rustix::fs::openat(
+        dir_fd.as_fd(),
+        &tmp_name,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        Mode::from_raw_mode(0o600),
+    )
+    .map_err(|_| Error::storage())?;
+
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = File::from(tmp_fd);
+        file.write_all(content)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if write_result.is_err() {
+        let _ = rustix::fs::unlinkat(dir_fd.as_fd(), &tmp_name, AtFlags::empty());
+        return Err(Error::storage());
+    }
+
+    if rustix::fs::renameat(dir_fd.as_fd(), &tmp_name, dir_fd.as_fd(), "SKILL.md").is_err() {
+        let _ = rustix::fs::unlinkat(dir_fd.as_fd(), &tmp_name, AtFlags::empty());
+        return Err(Error::storage());
+    }
+    Ok(())
 }
 
 fn has_skill_in_root(root: &Path, source: SkillSource, normalized_name: &str) -> Result<bool> {
@@ -377,7 +508,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn app_and_global_skills_enforce_symlinks_size_frontmatter_only() {
+    fn app_and_global_skills_enforce_symlinks_size_frontmatter_only_and_handwritten_protection() {
         let data_dir = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         let skills_root = data_dir.path().join("skills");
@@ -448,5 +579,153 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+
+        // Writing managed skills creates new managed skills, updates existing managed ones,
+        // and protects the hand-written `manual` file.
+        write_managed_skills(
+            data_dir.path(),
+            &[
+                ExtractedSkill {
+                    normalized_name: "manual".into(),
+                    name: "manual".into(),
+                    description: "Should not overwrite".into(),
+                    body: "OVERWRITTEN".into(),
+                },
+                ExtractedSkill {
+                    normalized_name: "auto-check".into(),
+                    name: "auto-check".into(),
+                    description: "v1 description".into(),
+                    body: "v1 body".into(),
+                },
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(handwritten_dir.join("SKILL.md")).unwrap(),
+            handwritten_md
+        );
+        assert_eq!(
+            read_app_skill(data_dir.path(), "auto-check")
+                .unwrap()
+                .unwrap()
+                .body,
+            "v1 body"
+        );
+
+        // Updating an already-managed skill succeeds atomically.
+        write_managed_skills(
+            data_dir.path(),
+            &[ExtractedSkill {
+                normalized_name: "auto-check".into(),
+                name: "auto-check".into(),
+                description: "v2 description".into(),
+                body: "v2 body".into(),
+            }],
+        )
+        .unwrap();
+        let updated = read_app_skill(data_dir.path(), "auto-check")
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.description, "v2 description");
+        assert_eq!(updated.body, "v2 body");
+
+        // Symlinked skills root must fail writes and never follow the symlink.
+        let sym_data = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), sym_data.path().join("skills")).unwrap();
+        assert!(
+            write_managed_skills(
+                sym_data.path(),
+                &[ExtractedSkill {
+                    normalized_name: "escape".into(),
+                    name: "escape".into(),
+                    description: "nope".into(),
+                    body: "nope".into(),
+                }],
+            )
+            .is_err()
+        );
+        assert!(!outside.path().join("escape").exists());
+    }
+
+    #[test]
+    fn exact_16kib_managed_skill_round_trips_and_over_64_app_skills_never_drop_or_lose_to_global() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let global_dir = tempfile::tempdir().unwrap();
+
+        // 1. Exact 16 KiB body written via write_managed_skills must list and read back identically.
+        let exact_16k = "x".repeat(MAX_SKILL_BODY_BYTES);
+        write_managed_skills(
+            data_dir.path(),
+            &[ExtractedSkill {
+                normalized_name: "exact-16k".into(),
+                name: "exact-16k".into(),
+                description: "Exact 16 KiB skill".into(),
+                body: exact_16k.clone(),
+            }],
+        )
+        .unwrap();
+        let (listed, _) = list_app_skills(data_dir.path()).unwrap();
+        assert!(listed.iter().any(|skill| skill.name == "exact-16k"));
+        let loaded = read_app_skill(data_dir.path(), "exact-16k")
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.body.len(), MAX_SKILL_BODY_BYTES);
+        assert_eq!(loaded.body, exact_16k);
+
+        // 2. Seed 65 app skills (s00..s64) plus a 66th skill `z-shared` colliding with global `z-shared`.
+        let mut batch = Vec::new();
+        for index in 0..65 {
+            let name = format!("s{index:02}");
+            batch.push(ExtractedSkill {
+                normalized_name: name.clone(),
+                name,
+                description: format!("Skill {index}"),
+                body: format!("Body {index}"),
+            });
+        }
+        write_managed_skills(data_dir.path(), &batch).unwrap();
+
+        // Add one more managed skill after 65+ already exist: must NOT be silently dropped.
+        write_managed_skills(
+            data_dir.path(),
+            &[ExtractedSkill {
+                normalized_name: "z-shared".into(),
+                name: "z-shared".into(),
+                description: "App z-shared beyond 64".into(),
+                body: "APP_Z_SHARED_BODY".into(),
+            }],
+        )
+        .unwrap();
+
+        // Put a global skill with the same name `z-shared`.
+        let global_shared = global_dir.path().join("z-shared");
+        std::fs::create_dir_all(&global_shared).unwrap();
+        std::fs::write(
+            global_shared.join("SKILL.md"),
+            "---\nname: z-shared\ndescription: Global z-shared\n---\nGLOBAL_Z_SHARED_BODY\n",
+        )
+        .unwrap();
+
+        let (app_listed, app_trunc) = list_app_skills(data_dir.path()).unwrap();
+        let (global_listed, global_trunc) = list_global_skills(global_dir.path()).unwrap();
+        assert_eq!(app_listed.len(), 67);
+        let catalog = crate::memory::domain::merge_skill_catalog(
+            app_listed,
+            global_listed,
+            app_trunc || global_trunc,
+        );
+        let entry = catalog["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["name"] == "z-shared")
+            .expect("z-shared missing from catalog");
+        assert_eq!(entry["source"], "app");
+        assert_eq!(entry["description"], "App z-shared beyond 64");
+
+        let read_back = read_app_skill(data_dir.path(), "z-shared")
+            .unwrap()
+            .unwrap();
+        assert_eq!(read_back.body, "APP_Z_SHARED_BODY");
     }
 }

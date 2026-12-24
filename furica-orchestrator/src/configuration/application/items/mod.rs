@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 
-pub(crate) use redact::{redact_json_args, redact_text};
+pub(crate) use redact::{redact_json_args, redact_text, secret_values};
 
 const MAX_ITEMS: usize = 32;
 const MAX_OPTIONS: usize = 64;

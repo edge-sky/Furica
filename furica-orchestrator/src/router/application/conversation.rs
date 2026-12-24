@@ -229,6 +229,7 @@ impl Router {
         output: Arc<super::output::AnswerOutput>,
         manager: Conversation,
         completed: bool,
+        cancelled: CancellationToken,
     ) {
         if completed && let Some(&input) = output.result_message.get() {
             let retag = async {
@@ -240,6 +241,7 @@ impl Router {
             if retag.await.is_err() {
                 self.emit(json!({"kind":"maintenance_failed","task_id":task,"message_id":input}));
             }
+            self.on_main_turn_completed(&output, cancelled).await;
         }
         let _admission = self.routing.ingress.lock().await;
         if self.accepting().is_ok() && self.start_waiting().await.is_err() {

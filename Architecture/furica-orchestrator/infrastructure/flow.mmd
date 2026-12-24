@@ -5,15 +5,15 @@
 flowchart LR
     caller["外部：启动与应用用例"]:::external
     components["components<br/>按配置构建能力并管理实例替换"]
-    sqlite["sqlite<br/>配置、主对话与任务记录"]
-    skills["skills<br/>应用级只读与全局只读 SKILL.md 目录"]
+    sqlite["sqlite<br/>配置、主对话、长期记忆与任务记录"]
+    skills["skills<br/>应用级读写与全局只读 SKILL.md 目录"]
     audio["audio<br/>PCM 分段与有界输出队列"]
     prompts["prompts<br/>提示词 TOML 读取"]
     config_items["config_items<br/>配置项定义"]
     adapters["外部：Adapters / Local"]:::external
     caller <-->|"装配、当前实例与生命周期资源"| components
     caller <-->|"事务读写与确认结果"| sqlite
-    caller <-->|"应用与全局技能读取"| skills
+    caller <-->|"应用与全局技能读写"| skills
     caller <-->|"音频、分段事件与队列操作"| audio
     caller <-->|"模板内容"| prompts
     caller <-->|"配置项定义"| config_items

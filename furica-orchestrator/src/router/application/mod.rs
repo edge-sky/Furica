@@ -10,6 +10,7 @@ mod voice_lease;
 pub(super) use voice_lease::VoiceLease;
 mod builtin;
 mod conversation;
+mod coprocessing;
 mod events;
 mod output;
 mod recognition;
@@ -34,6 +35,7 @@ pub(super) struct Routing {
     pub scheduler: TaskScheduler,
     pub ingress: Mutex<()>,
     pub waiting_for_capacity: AtomicBool,
+    coprocessing: coprocessing::Coprocessing,
     pub routing_slot: Mutex<()>,
     pub main: Mutex<Option<MainContext>>,
     pub associations: StdMutex<HashMap<Uuid, Purpose>>,
@@ -61,6 +63,7 @@ impl Routing {
             scheduler: TaskScheduler::new(capacity)?,
             ingress: Mutex::new(()),
             waiting_for_capacity: AtomicBool::new(false),
+            coprocessing: coprocessing::Coprocessing::new(),
             routing_slot: Mutex::new(()),
             main: Mutex::new(None),
             associations: StdMutex::new(HashMap::new()),

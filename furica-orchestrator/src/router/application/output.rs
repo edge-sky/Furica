@@ -12,8 +12,36 @@ pub(in crate::router) struct AnswerOutput {
 
     pub generation: AtomicU64,
     pub interrupted: AtomicBool,
+    pub user_initiated: AtomicBool,
+    pub user_inputs: StdMutex<Vec<Uuid>>,
+    pub completed_reply: AtomicBool,
     pub tags: std::collections::BTreeSet<String>,
     pub result_message: OnceLock<Uuid>,
+}
+
+impl AnswerOutput {
+    pub(super) fn record_user_input(&self, id: Uuid, initial: bool) {
+        if initial {
+            self.user_initiated.store(true, Ordering::Release);
+        } else if !self.user_initiated.load(Ordering::Acquire) {
+            return;
+        }
+        if let Ok(mut inputs) = self.user_inputs.lock()
+            && !inputs.contains(&id)
+        {
+            inputs.push(id);
+        }
+    }
+
+    pub(super) fn review_inputs(&self) -> Option<Vec<Uuid>> {
+        if !self.user_initiated.load(Ordering::Acquire)
+            || !self.completed_reply.load(Ordering::Acquire)
+        {
+            return None;
+        }
+        let inputs = self.user_inputs.lock().ok()?.clone();
+        (!inputs.is_empty()).then_some(inputs)
+    }
 }
 
 pub(in crate::router) struct SpeechDelivery {
@@ -161,6 +189,9 @@ impl Router {
             task_id: Arc::new(OnceLock::new()),
             generation: AtomicU64::new(generation),
             interrupted: AtomicBool::new(false),
+            user_initiated: AtomicBool::new(false),
+            user_inputs: StdMutex::new(Vec::new()),
+            completed_reply: AtomicBool::new(false),
             tags,
             result_message: OnceLock::new(),
         });

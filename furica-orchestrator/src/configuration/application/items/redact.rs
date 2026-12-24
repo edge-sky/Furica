@@ -12,7 +12,7 @@ pub(super) fn provider_secrets(models: &super::super::ModelsConfig) -> Vec<Strin
     secrets
 }
 
-pub(super) fn secret_values(config: &OrchestratorConfig) -> Vec<String> {
+pub(crate) fn secret_values(config: &OrchestratorConfig) -> Vec<String> {
     let mut secrets = provider_secrets(&config.models);
     let Some(speech) = &config.speech else {
         return secrets;

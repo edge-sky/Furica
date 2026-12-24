@@ -44,6 +44,7 @@ pub(super) struct PendingQuestion {
 pub(super) enum Purpose {
     Route,
     Main,
+    MemoryReview,
     Subtask { parent: Uuid },
     Recognition,
     Speech,
@@ -57,6 +58,7 @@ impl Purpose {
         match self {
             Self::Route => "route",
             Self::Main => "reply",
+            Self::MemoryReview => "memory_review",
             Self::Subtask { .. } => "subtask",
             Self::Recognition => "recognition",
             Self::Speech => "speech",
@@ -64,6 +66,10 @@ impl Purpose {
             Self::Query { .. } => "acp_query",
             Self::History => "agent_history",
         }
+    }
+
+    pub fn is_coprocessing(self) -> bool {
+        matches!(self, Self::MemoryReview)
     }
 }
 

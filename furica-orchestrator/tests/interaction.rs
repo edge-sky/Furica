@@ -104,7 +104,7 @@ async fn text_runs_model_tools_after_message_delivery_is_durable() {
 }
 
 #[tokio::test]
-async fn react_memory_excludes_messages_without_matching_tags() {
+async fn main_memory_loads_recent_ten_across_tags_and_unions_earlier_tag_matches() {
     let dir = tempfile::tempdir().unwrap();
     let model = Arc::new(Model::default());
     let execution = Arc::new(Execution::new(dir.path().join("configuration.sqlite3")));
@@ -116,34 +116,63 @@ async fn react_memory_excludes_messages_without_matching_tags() {
         false,
     )
     .await;
-    for (tag, input, reply) in [
-        ("A", "private topic A", "answer A"),
-        ("B", "private topic B", "answer B"),
-    ] {
+    let turns = [
+        ("A", "early topic A", "early answer A"),
+        ("B", "eleventh topic B", "eleventh answer B"),
+        ("C1", "recent topic C1", "recent answer C1"),
+        ("C2", "recent topic C2", "recent answer C2"),
+        ("A", "recent overlap A", "recent overlap answer A"),
+        ("C4", "recent topic C4", "recent answer C4"),
+        ("C5", "recent topic C5", "recent answer C5"),
+        ("A", "final query A", "final answer A"),
+    ];
+    for (idx, (tag, input, reply)) in turns.iter().enumerate() {
         model.script.lock().unwrap().extend([
             answer(&json!({"tags":[tag]}).to_string()),
             answer(reply),
             answer(&json!({"tags":[tag]}).to_string()),
         ]);
-        orchestrator.input(input.into()).await.unwrap();
-        until(|| model.calls.lock().unwrap().len() >= if tag == "A" { 3 } else { 6 }).await;
+        orchestrator.input((*input).into()).await.unwrap();
+        let expected_calls = (idx + 1) * 3;
+        until(|| model.calls.lock().unwrap().len() >= expected_calls).await;
     }
     {
         let calls = model.calls.lock().unwrap();
-        let b_request = calls
+        let final_request = calls
             .iter()
             .find(|request| {
                 request.instructions.as_deref() == Some("business")
                     && request.messages.iter().any(
-                        |m| matches!(m,ModelMessage::User(t) if input_text(t)=="private topic B"),
+                        |m| matches!(m, ModelMessage::User(t) if input_text(t) == "final query A"),
                     )
             })
             .unwrap();
-        assert!(
-            !b_request
-                .messages
-                .iter()
-                .any(|m| matches!(m,ModelMessage::User(t) if t.contains("topic A")))
+        let texts: Vec<String> = final_request
+            .messages
+            .iter()
+            .map(|m| match m {
+                ModelMessage::User(t) => input_text(t).to_owned(),
+                ModelMessage::Assistant(a) => a.text(),
+                other => panic!("unexpected context message: {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            vec![
+                "early topic A",
+                "early answer A",
+                "recent topic C1",
+                "recent answer C1",
+                "recent topic C2",
+                "recent answer C2",
+                "recent overlap A",
+                "recent overlap answer A",
+                "recent topic C4",
+                "recent answer C4",
+                "recent topic C5",
+                "recent answer C5",
+                "final query A",
+            ]
         );
     }
     orchestrator.shutdown().await.unwrap();

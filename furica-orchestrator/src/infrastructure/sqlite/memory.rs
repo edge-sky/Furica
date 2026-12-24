@@ -1,7 +1,8 @@
 //! Global message memory. The journal sequence preserves global admission order.
-use super::{JournalStore, connection};
+use super::{JournalStore, connection, long_term};
 use crate::{
     Error, Result,
+    memory::domain::build_main_memory_context,
     prompts::application::{local_timezone, user_input},
 };
 use furica_executor::{
@@ -12,6 +13,8 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::json;
 use std::collections::HashSet;
 use uuid::Uuid;
+
+const MAX_MAIN_OUTPUT_RESERVE_BYTES: usize = 12 * 1024;
 
 fn read(db: &rusqlite::Connection, id: Uuid) -> Result<Message> {
     let document: String = db
@@ -38,6 +41,12 @@ fn content(message: &Message, zone: &jiff::tz::TimeZone) -> Result<ModelMessage>
         MessageContent::Model(m) => Ok(m.clone()),
         _ => Err(Error::storage()),
     }
+}
+
+pub(crate) struct LoadedMemory {
+    pub target_category: MessageCategory,
+    pub has_long_term: bool,
+    pub messages: Vec<(Option<Uuid>, ModelMessage)>,
 }
 
 impl JournalStore {
@@ -124,10 +133,11 @@ impl JournalStore {
         &self,
         target: Uuid,
         classify: bool,
+        initial_main: bool,
         seen: &HashSet<Uuid>,
         limit: usize,
         bytes: usize,
-    ) -> Result<Vec<(Uuid, ModelMessage)>> {
+    ) -> Result<LoadedMemory> {
         let mut db = connection(&self.path, false)?;
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -151,7 +161,11 @@ impl JournalStore {
             .filter(|_| limit > 0)
         else {
             if !classify {
-                tx.execute("UPDATE main_inputs SET state='failed' WHERE message_id=?1 AND state='assigned'", [target.to_string()]).map_err(|_| Error::storage())?;
+                tx.execute(
+                    "UPDATE main_inputs SET state='failed' WHERE message_id=?1 AND state='assigned'",
+                    [target.to_string()],
+                )
+                .map_err(|_| Error::storage())?;
                 tx.commit().map_err(|_| Error::storage())?;
             }
             return Err(Error::new(
@@ -159,6 +173,14 @@ impl JournalStore {
                 "input exceeds task context limit",
             ));
         };
+
+        let max_context_before_target = limit.saturating_sub(1);
+        if !classify {
+            // Reserve output headroom before optional history and long-term memory.
+            let output_reserve = (bytes / 4).min(MAX_MAIN_OUTPUT_RESERVE_BYTES);
+            remaining = remaining.saturating_sub(output_reserve);
+        }
+
         let tags = serde_json::to_string(&message.tags).map_err(|_| Error::storage())?;
         let sql = if classify {
             "SELECT m.document,m.sequence FROM messages m WHERE m.sequence < (SELECT sequence FROM messages WHERE id=?1)
@@ -174,15 +196,32 @@ impl JournalStore {
         } else {
             // A wait result has no queue entry. Its first successful injection creates
             // a consumed receipt, making it ordinary recallable history from then on.
-            "SELECT m.document,m.sequence,
+            "WITH recent(id) AS (
+               SELECT m.id FROM messages m LEFT JOIN main_inputs i ON i.message_id=m.id
+               WHERE m.sequence < ?4 AND json_extract(m.document,'$.state')='Complete'
+                 AND json_type(m.document,'$.content.Model') IS NOT NULL
+                 AND json_type(m.document,'$.content.Model.ExecutionContext.acp_question') IS NULL
+                 AND (json_extract(m.document,'$.category')='execution_result' OR i.state='consumed' OR json_extract(m.document,'$.route')='output')
+                 AND NOT EXISTS (SELECT 1 FROM json_each(m.document,'$.content.Model.Assistant.content') p WHERE json_type(p.value,'$.ToolCall') IS NOT NULL)
+               ORDER BY m.sequence DESC LIMIT 10
+             )
+             SELECT m.document,m.sequence,
                (json_extract(m.document,'$.route') IS 'wait' AND i.message_id IS NULL) AS pending
-             FROM messages m LEFT JOIN main_inputs i ON i.message_id=m.id
-             WHERE m.id!=?1 AND json_extract(m.document,'$.state')='Complete' AND
-             json_type(m.document,'$.content.Model.ExecutionContext.acp_question') IS NULL AND
-             (json_extract(m.document,'$.category')='execution_result' OR i.state='consumed' OR json_extract(m.document,'$.route')='output'
-              OR (pending AND ?3 AND m.sequence < ?4))
-             AND EXISTS (SELECT 1 FROM json_each(m.document,'$.tags') t JOIN json_each(?2) q ON t.value=q.value)
-             ORDER BY pending DESC, (SELECT count(*) FROM json_each(m.document,'$.tags') t JOIN json_each(?2) q ON t.value=q.value) DESC, m.sequence DESC"
+             FROM messages m
+             LEFT JOIN main_inputs i ON i.message_id=m.id
+             LEFT JOIN recent r ON r.id=m.id
+             WHERE m.id!=?1 AND json_extract(m.document,'$.state')='Complete'
+               AND json_type(m.document,'$.content.Model') IS NOT NULL
+               AND json_type(m.document,'$.content.Model.ExecutionContext.acp_question') IS NULL
+               AND NOT EXISTS (SELECT 1 FROM json_each(m.document,'$.content.Model.Assistant.content') p WHERE json_type(p.value,'$.ToolCall') IS NOT NULL)
+               AND (r.id IS NOT NULL OR (
+                 (json_extract(m.document,'$.category')='execution_result' OR i.state='consumed' OR json_extract(m.document,'$.route')='output'
+                  OR (pending AND ?3 AND m.sequence < ?4))
+                 AND EXISTS (SELECT 1 FROM json_each(m.document,'$.tags') t JOIN json_each(?2) q ON t.value=q.value)))
+             ORDER BY pending DESC, (r.id IS NOT NULL) DESC,
+               CASE WHEN r.id IS NOT NULL THEN 0
+                 ELSE (SELECT count(*) FROM json_each(m.document,'$.tags') t JOIN json_each(?2) q ON t.value=q.value) END DESC,
+               m.sequence DESC"
         };
         let mut selected = Vec::new();
         let mut injected = Vec::new();
@@ -199,7 +238,11 @@ impl JournalStore {
                 ])
             }
             .map_err(|_| Error::storage())?;
-            let max_history = if classify { 10 } else { limit }.min(limit.saturating_sub(1));
+            let max_history = if classify {
+                10usize.min(max_context_before_target)
+            } else {
+                max_context_before_target
+            };
             while selected.len() < max_history {
                 let Some(row) = rows.next().map_err(|_| Error::storage())? else {
                     break;
@@ -232,8 +275,27 @@ impl JournalStore {
             }
         }
         selected.sort_by_key(|r| r.0);
-        let mut messages: Vec<_> = selected.into_iter().map(|(_, id, m)| (id, m)).collect();
-        messages.push((target, target_content));
+        let mut messages: Vec<(Option<Uuid>, ModelMessage)> = selected
+            .into_iter()
+            .map(|(_, id, m)| (Some(id), m))
+            .collect();
+        let mut has_long_term = false;
+        // Long-term memory uses only remaining budget after the current input,
+        // output headroom, and recalled history.
+        if !classify
+            && initial_main
+            && messages.len() < max_context_before_target
+            && remaining > 0
+            && let Ok((preferences, pitfalls)) = long_term::load_injected_memories(&tx)
+            && let Some(memory_json) = build_main_memory_context(&preferences, &pitfalls, remaining)
+        {
+            let memory_message = ModelMessage::ExecutionContext(memory_json);
+            if message_size(&memory_message) <= remaining {
+                messages.insert(0, (None, memory_message));
+                has_long_term = true;
+            }
+        }
+        messages.push((Some(target), target_content));
         if !classify {
             for id in injected {
                 tx.execute(
@@ -249,6 +311,13 @@ impl JournalStore {
             .map_err(|_| Error::storage())?;
         }
         tx.commit().map_err(|_| Error::storage())?;
-        Ok(messages)
+        Ok(LoadedMemory {
+            target_category: message.category,
+            has_long_term,
+            messages,
+        })
     }
 }
+
+#[cfg(test)]
+mod tests;
