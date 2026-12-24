@@ -23,7 +23,7 @@ export function appendReply(event) {
   if (generating) sender.dataset.state = "生成中";
   else delete sender.dataset.state;
   renderMessageText(reply.node.children[1], reply.source);
-  if (atEnd) viewport.scrollTop = viewport.scrollHeight;
+  if (atEnd && !viewport.sendingRow) viewport.scrollTop = viewport.scrollHeight;
 }
 
 export function takeRecordedReply(record) {
@@ -65,6 +65,6 @@ export function removeReplies(entries) {
 }
 
 export function clearReplies() {
+  for (const reply of pending.values()) reply.node.remove();
   pending.clear(); recorded.clear();
-  $("pending-replies").replaceChildren();
 }

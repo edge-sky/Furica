@@ -1,6 +1,6 @@
 import { call, listen } from "./infrastructure/orchestrator.js";
 import { $ } from "./infrastructure/dom.js";
-import { resetRecords, requestOlderRecords, updateLatestControl, refreshRecords } from "./application/history.js";
+import { resetRecords, requestOlderRecords, updateLatestControl, refreshRecords, previewInput } from "./application/history.js";
 import { appendReply, finishReply, clearReplies, hasGeneratingReply } from "./application/live-replies.js";
 import { refreshQuestions } from "./application/questions.js";
 import { initTaskbar, closeTaskbar } from "./application/taskbar.js";
@@ -146,14 +146,19 @@ $("input").oncompositionstart = () => { composing = true; };
 $("input").oncompositionend = () => { setTimeout(() => { composing = false; }, 0); };
 $("composer").onsubmit = async (event) => {
   event.preventDefault();
-  if ($("send").disabled || !$("input").value.trim()) return;
-  const text = $("input").value;
+  const input = $("input"), text = input.value;
+  if ($("send").disabled || !text.trim()) return;
+  const origin = input.getBoundingClientRect();
+  input.value = "";
+  fitInput();
   sending = true; clearError(); controls();
+  const discard = previewInput(text, origin);
   try {
     await call("input", { text });
-    if ($("input").value === text) { $("input").value = ""; fitInput(); }
-  } catch (error) { fail(error); }
-  finally { sending = false; scheduleRefresh(); controls(); }
+  } catch (error) {
+    if (discard() && !input.value) { input.value = text; fitInput(); }
+    fail(error);
+  } finally { sending = false; scheduleRefresh(); controls(); }
 };
 $("input").onkeydown = (event) => {
   if (event.key !== "Enter") return;

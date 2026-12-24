@@ -2,13 +2,39 @@ import { call } from "../infrastructure/orchestrator.js";
 import { $ } from "../infrastructure/dom.js";
 import { renderRecord } from "./history-records.js";
 import { firstVisibleIndex, updateScrollList } from "../infrastructure/scroll-list.js";
+import { animateSend } from "../infrastructure/send-animation.js";
 import { finishedReplies, removeReplies } from "./live-replies.js";
 
 const pageSize = 50;
+const outgoing = new Map();
 let first = null, end = 0, version = 0, wantOlder = false;
 let quietOverlay = null;
 
 const emptyGreeting = "你好，今天想做点什么？";
+
+export function previewInput(text, origin) {
+  const node = renderRecord({ role: "User", content: { text } });
+  outgoing.set(node, text);
+  $("pending-replies").append(node);
+  animateSend($("record-scroll"), node, origin);
+  updateLatestControl();
+  return () => {
+    // The journal can confirm the input before routing finishes.
+    if (!outgoing.delete(node)) return false;
+    node.remove();
+    updateLatestControl();
+    return true;
+  };
+}
+
+function takeInput(record) {
+  if (record.source !== "UserText" || record.role !== "User") return;
+  for (const [node, text] of outgoing) {
+    if (record.content?.text !== text) continue;
+    outgoing.delete(node);
+    return node;
+  }
+}
 
 function conversationPlaceholder(title) {
   const empty = document.createElement("div"), heading = document.createElement("p");
@@ -59,11 +85,12 @@ export function resetRecords() {
 
 export function updateLatestControl() {
   const list = $("record-scroll");
-  $("latest-record").hidden = list.scrollHeight - list.clientHeight - list.scrollTop <= 80;
+  $("latest-record").hidden = !!list.sendingRow || list.scrollHeight - list.clientHeight - list.scrollTop <= 80;
 }
 
 export function requestOlderRecords() {
-  if (!first || wantOlder || $("record-scroll").scrollTop > 80) return false;
+  const viewport = $("record-scroll");
+  if (!first || wantOlder || viewport.sendingRow || viewport.scrollTop > 80) return false;
   wantOlder = true;
   return true;
 }
@@ -123,7 +150,9 @@ export async function refreshRecords() {
         const old = list.children[range.offset + i - start];
         const snapshot = JSON.stringify(record);
         if (old?.recordSnapshot === snapshot) return;
-        const node = renderRecord(record, old);
+        // Only newly appended rows can take over a preview, even for repeated text.
+        const preview = range.offset + i >= end ? takeInput(record) : undefined;
+        const node = renderRecord(record, old ?? preview);
         node.recordSnapshot = snapshot;
         if (!old) list.append(node);
         else if (old !== node) old.replaceWith(node);
@@ -131,10 +160,10 @@ export async function refreshRecords() {
     }
     if (older.length) list.prepend(...older.map(rendered));
     removeReplies(settled);
-  }, true, viewport);
+  }, !viewport.sendingRow, viewport);
   first = start - older.length; end = next;
   if (extend) wantOlder = false;
-  if (restart) viewport.scrollTop = viewport.scrollHeight;
+  if (restart && !viewport.sendingRow) viewport.scrollTop = viewport.scrollHeight;
   await fillUntilScrollable(list, viewport, current);
   if (version !== current) return;
   syncQuietOverlay(list);

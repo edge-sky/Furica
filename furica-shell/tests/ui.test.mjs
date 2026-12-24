@@ -24,7 +24,7 @@ class Element {
     this.parentNode = null;
   }
   replaceWith(node) { this.parentNode.insertBefore(node, this); this.remove(); }
-  getBoundingClientRect() { return { left: 0, top: 0, width: 1, height: 1, bottom: 1 }; }
+  getBoundingClientRect() { return { left: 0, top: 0, width: 1, height: 1, right: 1, bottom: 1 }; }
   replaceChildren(...nodes) { this.children = nodes; this.textContent = ""; }
   setAttribute(key, value) { this.attributes[key] = value; }
   getAttribute(key) { return this.attributes[key] ?? null; }
@@ -73,7 +73,7 @@ async function page(invoke, selectPath = () => null, prepare, prepareDoc) {
     return module;
   }
   prepare?.(elements);
-  prepareDoc?.(elements, doc);
+  prepareDoc?.(elements, doc, context);
   await (await load(resolve(root, "app.js"))).evaluate();
   // Flush the app's asynchronous listener registration and initial refresh.
   for (let i = 0; i < 30; ++i) await Promise.resolve();
@@ -305,6 +305,99 @@ test("pending input keeps interrupt and queries usable and preserves edited draf
   finishInput(null); await pending;
   assert.equal(ui.get("input").value, "next draft");
   assert.deepEqual(JSON.parse(JSON.stringify(ui.calls.find((c) => c.operation === "input").args)), { text: "first request" });
+});
+
+test("Enter and submit show one bubble per send and only new typed rows adopt them", async () => {
+  const typed = { role: "User", source: "UserText", content: { text: "你好" } };
+  const items = [{ ...typed, id: "old" }];
+  const ui = await page((op) => op === "messages" ? { items, total: items.length } : null);
+  const input = ui.get("input"), pending = ui.get("pending-replies"), list = ui.get("records");
+  const viewport = ui.get("record-scroll");
+  viewport.scrollHeight = 900;
+  viewport.scrollTop = 100;
+  input.value = "你好";
+  await input.onkeydown({ ...event(), key: "Enter" });
+  assert.equal(input.value, "");
+  assert.equal(viewport.scrollTop, 900);
+  assert.equal(pending.children[0].children[1].textContent, "你好");
+  input.value = "你好";
+  await ui.get("composer").onsubmit(event());
+  const [first, second] = pending.children;
+  assert.equal(pending.children.length, 2);
+  ui.emit({ kind: "resync" });
+  items[0].state = "Complete";
+  items.push({ ...typed, id: "voice", source: { UserVoice: {} } }, { ...typed, id: "one" });
+  await ui.flush();
+  assert.equal(list.children[2], first);
+  assert.equal(pending.children.length, 1);
+  items.push({ ...typed, id: "two" });
+  await ui.refresh();
+  assert.equal(list.children[3], second);
+  assert.equal(pending.children.length, 0);
+});
+
+test("rejected sends remove the preview and restore text without replacing a newer draft", async () => {
+  for (const draft of ["", "下一条"]) {
+    let rejectInput;
+    const ui = await page((op) => op === "input" ? new Promise((_, reject) => { rejectInput = reject; }) : null);
+    const input = ui.get("input");
+    input.value = "第一行\n第二行";
+    const sending = ui.get("composer").onsubmit(event());
+    assert.equal(input.value, "");
+    assert.equal(ui.get("pending-replies").children.length, 1);
+    input.value = draft;
+    rejectInput(new Error("发送失败"));
+    await sending;
+    assert.equal(input.value, draft || "第一行\n第二行");
+    assert.equal(ui.get("pending-replies").children.length, 0);
+    assert.equal(ui.get("error").textContent, "发送失败");
+  }
+});
+
+test("the bubble rises with the scroll and finishes in the stored row even before input resolves", async () => {
+  let frame, finish;
+  const items = [];
+  const ui = await page((op) => {
+    if (op === "input") return new Promise((resolve) => { finish = resolve; });
+    if (op === "messages") return { items, total: items.length };
+  }, undefined, undefined, (elements, doc, context) => {
+    context.window.requestAnimationFrame = (callback) => { frame = callback; };
+    context.window.matchMedia = () => ({ matches: false });
+    context.performance = { now: () => 0 };
+    context.getComputedStyle = () => ({ paddingBottom: "18px" });
+    elements.get("input").getBoundingClientRect = () => ({ left: 32, bottom: 650, height: 36 });
+  });
+  const viewport = ui.get("record-scroll");
+  viewport.scrollHeight = 1200;
+  viewport.clientHeight = 600;
+  viewport.scrollTop = 200;
+  viewport.getBoundingClientRect = () => ({ top: 0, bottom: 600, height: 600 });
+  ui.get("input").value = "上浮";
+  const sending = ui.get("composer").onsubmit(event());
+  const bubble = ui.get("pending-replies").children[0];
+  const body = bubble.children[1];
+  bubble.getBoundingClientRect = () => ({ right: 700, bottom: 594, height: 76 });
+  const position = () => body.style.transform.match(/translate3d\(([\d.]+)px, ([\d.]+)px/).slice(1).map(Number);
+  const [x, y] = position();
+  frame(110);
+  const [x1, y1] = position(), scroll1 = viewport.scrollTop;
+  frame(220);
+  const [x2, y2] = position(), scroll2 = viewport.scrollTop;
+  // Equal time intervals cover progressively less distance on both axes and in the list.
+  assert.ok(x1 - x > x2 - x1 && x2 > x1);
+  assert.ok(y - y1 > y1 - y2 && y2 < y1);
+  assert.ok(scroll1 - 200 > scroll2 - scroll1 && scroll2 > scroll1 && scroll2 < 600);
+  assert.ok(Math.abs((x1 - x) / (x2 - x) - (scroll1 - 200) / (scroll2 - 200)) < 0.001);
+  items.push({ id: "saved", source: "UserText", role: "User", content: { text: "上浮" } });
+  await ui.refresh();
+  assert.equal(ui.get("records").children[0], bubble);
+  assert.equal(bubble.dataset.rising, "true");
+  frame(500);
+  assert.equal(viewport.scrollTop, 600);
+  assert.equal(body.style.transform, "");
+  assert.equal(bubble.dataset.rising, undefined);
+  finish();
+  await sending;
 });
 
 test("concurrent task previews stay separate and code-only errors stay readable", async () => {
