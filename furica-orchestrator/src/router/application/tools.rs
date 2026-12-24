@@ -242,6 +242,23 @@ pub(super) fn journal_message(
             if let Value::Object(object) = result {
                 object.remove("agent_history");
                 object.remove("pending_questions");
+                // Never persist skill bodies or catalogs into SQLite task_records/messages;
+                // the running model still receives the original unstripped ToolResult.
+                if object.contains_key("body")
+                    && object.contains_key("name")
+                    && matches!(
+                        object.get("source").and_then(Value::as_str),
+                        Some("app" | "global")
+                    )
+                {
+                    object.remove("body");
+                    object.remove("description");
+                }
+                if object.get("skills").is_some_and(Value::is_array)
+                    && object.get("truncated").is_some_and(Value::is_boolean)
+                {
+                    object.remove("skills");
+                }
             }
             scrub_secrets(result);
         }
@@ -455,5 +472,38 @@ mod tests {
             panic!("result");
         };
         assert_eq!(result["text"], expected);
+    }
+
+    #[test]
+    fn journal_message_strips_skill_bodies_and_catalogs() {
+        let viewed = journal_message(ModelMessage::ToolResult {
+            call_id: "view".into(),
+            result: json!({
+                "name": "rust-check",
+                "source": "app",
+                "description": "App desc",
+                "body": "SECRET_SKILL_BODY_SHOULD_NOT_PERSIST"
+            }),
+        });
+        let ModelMessage::ToolResult { result, .. } = viewed else {
+            panic!("tool result");
+        };
+        assert!(result.get("body").is_none());
+        assert!(result.get("description").is_none());
+        assert_eq!(result["name"], "rust-check");
+        assert_eq!(result["source"], "app");
+
+        let listed = journal_message(ModelMessage::ToolResult {
+            call_id: "list".into(),
+            result: json!({
+                "skills": [{"name": "rust-check", "source": "app", "description": "App desc"}],
+                "truncated": false
+            }),
+        });
+        let ModelMessage::ToolResult { result, .. } = listed else {
+            panic!("tool result");
+        };
+        assert!(result.get("skills").is_none());
+        assert_eq!(result["truncated"], false);
     }
 }

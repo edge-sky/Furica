@@ -3,6 +3,7 @@ pub mod bootstrap;
 pub mod configuration;
 pub mod facade;
 pub mod infrastructure;
+pub mod memory;
 pub mod prompts;
 mod router;
 mod voice;

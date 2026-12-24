@@ -24,6 +24,7 @@ pub struct Components {
     pub(crate) stt: Option<Arc<dyn Stt>>,
     pub(crate) tts: Option<Arc<dyn Tts>>,
     pub(crate) agents: Vec<AgentBinding>,
+    pub(crate) global_skills_dir: Option<std::path::PathBuf>,
     pub(crate) cancelled: CancellationToken,
     lifetime: Arc<tokio_util::sync::DropGuard>,
 }
@@ -71,9 +72,15 @@ impl Components {
             stt,
             tts,
             agents,
+            global_skills_dir: crate::infrastructure::skills::default_global_skills_dir(),
             cancelled,
             lifetime,
         }
+    }
+
+    pub fn with_global_skills_dir(mut self, path: Option<std::path::PathBuf>) -> Self {
+        self.global_skills_dir = path;
+        self
     }
     pub fn model_for(&self, purpose: &str) -> Option<Arc<dyn TextModel>> {
         self.config
@@ -102,6 +109,7 @@ impl Components {
             stt: self.stt.clone(),
             tts: self.tts.clone(),
             agents: self.agents.clone(),
+            global_skills_dir: self.global_skills_dir.clone(),
             cancelled: self.cancelled.clone(),
             lifetime: self.lifetime.clone(),
         }

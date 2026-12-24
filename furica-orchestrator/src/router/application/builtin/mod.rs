@@ -1,4 +1,6 @@
 //! Synchronous Main tools. Each call returns its result on the current tool exchange.
+mod skills;
+
 use super::*;
 use crate::{
     configuration::application::{OrchestratorConfig, items},
@@ -13,6 +15,8 @@ pub(super) const NAMES: &[&str] = &[
     "list_directory",
     "read_file",
     "search_files",
+    "skills_list",
+    "skill_view",
 ];
 
 pub(super) fn definitions() -> Vec<ToolDefinition> {
@@ -54,6 +58,21 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
             "Find regular files by file name. pattern is a file-name glob using * and ?, not a path and not file contents. Results are relative and capped.",
             json!({"pattern": {"type":"string","minLength":1,"maxLength":128}}),
             json!(["pattern"]),
+        ),
+        tool(
+            "skills_list",
+            "List available skill metadata (name, source, description) from app skills and read-only global ~/.agents/skills, deduplicated with app taking precedence. Does not return skill bodies. Takes no arguments.",
+            json!({}),
+            json!([]),
+        ),
+        tool(
+            "skill_view",
+            "Load one skill body on demand by name. Defaults to app over global; pass optional source (\"app\" or \"global\") or \"<source>:<name>\" to select a specific source.",
+            json!({
+                "name": {"type":"string","minLength":1,"maxLength":128},
+                "source": {"type":"string","enum":["app","global"]}
+            }),
+            json!(["name"]),
         ),
     ]
 }
@@ -118,6 +137,16 @@ impl Router {
                     crate::workspace::search_files(&root, &database, &pattern)
                 })
                 .await
+            }
+            "skills_list" => {
+                object(args)?;
+                self.skills_list().await
+            }
+            "skill_view" => {
+                let name = required_string(&args, "name")?;
+                let source = optional_string(&args, "source")?;
+                reject_unknown(&args, &["name", "source"])?;
+                self.skill_view(&name, source.as_deref()).await
             }
             _ => Err(Error::new("invalid_tool", "unavailable tool")),
         }

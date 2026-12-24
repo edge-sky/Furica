@@ -28,6 +28,8 @@ const BUILTIN: &[&str] = &[
     "list_directory",
     "read_file",
     "search_files",
+    "skills_list",
+    "skill_view",
 ];
 
 struct Turn {

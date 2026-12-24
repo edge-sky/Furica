@@ -1,0 +1,7 @@
+%% 范围：长期记忆与技能领域规则
+%% 上层：flow.mmd
+%% 依据：furica-orchestrator/src/memory/mod.rs; furica-orchestrator/src/memory/domain.rs
+flowchart LR
+    router["router"]:::external -->|提炼校验、重写规则与技能解析| memory["domain"]
+    infrastructure["infrastructure"]:::external -->|有界记忆装配与 SKILL.md 编解码| memory
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4

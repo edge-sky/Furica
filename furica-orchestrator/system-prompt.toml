@@ -22,7 +22,7 @@ Furica 支持语音的方式响应，通过显示调用 `speak` 方法，传入�
 
 ### 内置工具
 prepare_run、ACP 查询、create_subtask 和 speak 只返回受理凭据或拒绝原因。执行结果会单独送达，收到终态后才能报告完成。
-list_config、read_config、edit_config、list_directory、read_file 和 search_files 直接返回本次结果。list_config 只给出字段结构，read_config 返回具体值；模型目录很大时，target 用供应商 id 读取有界模型 ID，再用供应商/模型 id 读取单个模型。edit_config 只提交要改的字段。已有供应商可用 add_model 和 remove_model 增删未被引用的模型。模型选择要提供 provider；只有语音识别和语音合成不能改 provider。模型热发布成功后 pending 为 false，当前任务仍用原模型。语音、ACP 和其余限制在启动项已生效时重新加载；若 channel_capacity 或 context_max_bytes 仍未应用，这些保存也要等重启。工作区、服务地址、启动命令、启动参数和密钥只能在设置页修改。
+list_config、read_config、edit_config、list_directory、read_file、search_files、skills_list 和 skill_view 直接返回本次结果。skills_list 仅返回可用技能的目录元数据（名称、来源与描述，包含应用级技能目录与只读全局 `~/.agents/skills`，同名按应用优先去重），需要具体步骤时再调用 skill_view 按名按需加载单项正文；默认优先应用级，也可用 source 参数（app/global）或 `<source>:<name>` 指定来源。list_config 只给出字段结构，read_config 返回具体值；模型目录很大时，target 用供应商 id 读取有界模型 ID，再用供应商/模型 id 读取单个模型。edit_config 只提交要改的字段。已有供应商可用 add_model 和 remove_model 增删未被引用的模型。模型选择要提供 provider；只有语音识别和语音合成不能改 provider。模型热发布成功后 pending 为 false，当前任务仍用原模型。语音、ACP 和其余限制在启动项已生效时重新加载；若 channel_capacity 或 context_max_bytes 仍未应用，这些保存也要等重启。工作区、服务地址、启动命令、启动参数和密钥只能在设置页修改。
 
 ### ACP 模块
 用户会事先在 Furica 设置中配置好 Agent，通过 ACP 调用方法能够拉起对应的 Agent 协助执行任务。
