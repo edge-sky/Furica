@@ -12,6 +12,7 @@ use furica_executor::{conversation::AgentBinding, stt::Stt, text_model::TextMode
 use std::{
     collections::HashMap,
     sync::{Arc, RwLock},
+    time::Duration,
 };
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -25,6 +26,7 @@ pub struct Components {
     pub(crate) tts: Option<Arc<dyn Tts>>,
     pub(crate) agents: Vec<AgentBinding>,
     pub(crate) global_skills_dir: Option<std::path::PathBuf>,
+    pub(crate) attention_idle_delay: Duration,
     pub(crate) cancelled: CancellationToken,
     lifetime: Arc<tokio_util::sync::DropGuard>,
 }
@@ -73,6 +75,7 @@ impl Components {
             tts,
             agents,
             global_skills_dir: crate::infrastructure::skills::default_global_skills_dir(),
+            attention_idle_delay: crate::attention::ATTENTION_IDLE_DELAY,
             cancelled,
             lifetime,
         }
@@ -80,6 +83,11 @@ impl Components {
 
     pub fn with_global_skills_dir(mut self, path: Option<std::path::PathBuf>) -> Self {
         self.global_skills_dir = path;
+        self
+    }
+
+    pub fn with_attention_idle_delay(mut self, delay: Duration) -> Self {
+        self.attention_idle_delay = delay;
         self
     }
     pub fn model_for(&self, purpose: &str) -> Option<Arc<dyn TextModel>> {
@@ -110,6 +118,7 @@ impl Components {
             tts: self.tts.clone(),
             agents: self.agents.clone(),
             global_skills_dir: self.global_skills_dir.clone(),
+            attention_idle_delay: self.attention_idle_delay,
             cancelled: self.cancelled.clone(),
             lifetime: self.lifetime.clone(),
         }

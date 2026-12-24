@@ -1,4 +1,5 @@
 //! Business orchestration, context assembly and persistence for Furica.
+pub mod attention;
 pub mod bootstrap;
 pub mod configuration;
 pub mod facade;

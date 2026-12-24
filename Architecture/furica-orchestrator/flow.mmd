@@ -1,7 +1,7 @@
 %% 范围：Orchestrator 的模块关系
 %% 上层：../overview.mmd
-%% 依据：furica-orchestrator/src/lib.rs; furica-orchestrator/src/bootstrap/mod.rs; furica-orchestrator/src/router/mod.rs; furica-orchestrator/src/facade/application/mod.rs; furica-orchestrator/src/workspace.rs; furica-orchestrator/src/memory/mod.rs
-%% 下钻：bootstrap.mmd; facade/flow.mmd; configuration/flow.mmd; prompts/flow.mmd; infrastructure/flow.mmd; memory.mmd; voice.mmd; router.mmd
+%% 依据：furica-orchestrator/src/lib.rs; furica-orchestrator/src/bootstrap/mod.rs; furica-orchestrator/src/router/mod.rs; furica-orchestrator/src/facade/application/mod.rs; furica-orchestrator/src/workspace.rs; furica-orchestrator/src/memory/mod.rs; furica-orchestrator/src/attention/mod.rs
+%% 下钻：bootstrap.mmd; facade/flow.mmd; configuration/flow.mmd; prompts/flow.mmd; infrastructure/flow.mmd; memory.mmd; attention.mmd; voice.mmd; router.mmd
 flowchart LR
     shell["Shell"]:::external <--> facade["facade"]
     bootstrap["bootstrap"] --> facade
@@ -12,8 +12,8 @@ flowchart LR
     router <--> infrastructure
     router --> configuration
     router -->|工作区只读| workspace["workspace"]
-    router --> memory["memory"]
-    infrastructure --> memory
+    router --> memory["memory"] & attention["attention"]
+    infrastructure --> memory & attention
     router --> prompts["prompts"]
     router --> voice["voice"]
     classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4

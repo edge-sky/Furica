@@ -401,6 +401,107 @@ fn budgets_prioritize_recent_history_and_reserve_output_headroom() {
 }
 
 #[test]
+fn pending_events_preserve_priority_and_user_input_only_wait() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, db) = test_store(dir.path());
+
+    let wait_match = event(
+        &db,
+        1,
+        MessageRoute::Wait,
+        &["alpha"],
+        json!({"w": "a"}),
+        None,
+    );
+    let wait_other = event(
+        &db,
+        2,
+        MessageRoute::Wait,
+        &["other"],
+        json!({"w": "o"}),
+        None,
+    );
+    let r1 = reply(&db, 3, &["beta"], "r1");
+    let r2 = reply(&db, 4, &["beta"], "r2");
+
+    db.execute(
+        "INSERT INTO long_term_memories(kind, normalized_key, content, updated_at_ms)
+         VALUES('style_preference', 'concise', 'be concise', 100)",
+        [],
+    )
+    .unwrap();
+    let ignore_event_id = Uuid::new_v4();
+    db.execute(
+        "INSERT INTO attention_ignore_events(event_id, attention_id, title, created_at_ms)
+         VALUES(?1, ?2, 'ignored', 100)",
+        params![ignore_event_id.to_string(), Uuid::new_v4().to_string()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO main_inputs(message_id, state) VALUES(?1, 'pending_injection')",
+        [ignore_event_id.to_string()],
+    )
+    .unwrap();
+
+    let is_consumed = |id: Uuid| -> bool {
+        db.query_row(
+            "SELECT count(*) FROM main_inputs WHERE message_id = ?1 AND state = 'consumed'",
+            [id.to_string()],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+            == 1
+    };
+
+    // Event target with matching tag and non-matching UserInput must not consume pending waits.
+    let ev = event(
+        &db,
+        5,
+        MessageRoute::Direct,
+        &["alpha"],
+        json!({"e": 1}),
+        Some("assigned"),
+    );
+    let loaded_ev = store
+        .load_memory(ev, false, false, &HashSet::new(), 20, 1024 * 1024)
+        .unwrap();
+    assert!(!ids_of(&loaded_ev).contains(&wait_match));
+    assert!(!is_consumed(wait_match));
+
+    let miss = user(&db, 6, &["gamma"], "unrelated", "assigned");
+    let loaded_miss = store
+        .load_memory(miss, false, false, &HashSet::new(), 20, 1024 * 1024)
+        .unwrap();
+    assert!(!ids_of(&loaded_miss).contains(&wait_match));
+    assert!(!ids_of(&loaded_miss).contains(&wait_other));
+    assert!(!is_consumed(wait_match));
+
+    // Matching UserInput with limit=4: pending_injection + pending wait + newest recent + target.
+    let hit = user(&db, 7, &["alpha"], "matching", "assigned");
+    let loaded_hit = store
+        .load_memory(hit, false, true, &HashSet::new(), 4, 1024 * 1024)
+        .unwrap();
+    assert!(!loaded_hit.has_long_term);
+    assert_eq!(ids_of(&loaded_hit), vec![wait_match, miss, hit]);
+    assert!(matches!(
+        &loaded_hit.messages[2],
+        (None, ModelMessage::ExecutionContext(v)) if v.get("attention_ignored").is_some()
+    ));
+    assert!(is_consumed(wait_match) && !is_consumed(wait_other) && is_consumed(ignore_event_id));
+
+    // Follow-up recalls consumed wait_match once as ordinary history and loads long-term memory.
+    let next = user(&db, 8, &["alpha"], "followup", "assigned");
+    let loaded_next = store
+        .load_memory(next, false, true, &HashSet::new(), 20, 1024 * 1024)
+        .unwrap();
+    assert!(loaded_next.has_long_term);
+    assert_eq!(
+        ids_of(&loaded_next),
+        vec![wait_match, r1, r2, ev, miss, hit, next]
+    );
+}
+
+#[test]
 fn seen_dedup_does_not_slide_recent_window_and_classify_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     let (store, db) = test_store(dir.path());

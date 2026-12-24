@@ -35,6 +35,7 @@ impl Router {
                 "text must contain 1–65536 bytes",
             ));
         }
+        let input_guard = self.on_user_input_started();
         let orchestrator = self.clone();
         // Caller disconnection cannot abandon accepted input between routing and persistence.
         tokio::spawn(async move {
@@ -44,6 +45,7 @@ impl Router {
                     MessageCategory::UserInput,
                     ModelMessage::User(text),
                     target_main,
+                    Some(input_guard),
                 )
                 .await
         })
@@ -56,8 +58,29 @@ impl Router {
         category: MessageCategory,
         content: ModelMessage,
         target_main: Option<Uuid>,
+        input_guard: Option<coprocessing::UserInputGuard>,
     ) -> Result<()> {
+        if category == MessageCategory::UserInput {
+            self.cancel_idle_timer();
+        }
         let _admission = self.routing.ingress.lock().await;
+        let result = self
+            .accept_message_locked(source, category, content, target_main)
+            .await;
+        drop(input_guard);
+        if result.is_err() && category == MessageCategory::UserInput {
+            self.sync_idle_timer().await;
+        }
+        result
+    }
+
+    async fn accept_message_locked(
+        self: &Arc<Self>,
+        source: MessageSource,
+        category: MessageCategory,
+        content: ModelMessage,
+        target_main: Option<Uuid>,
+    ) -> Result<()> {
         self.accepting()?;
         if let Some(target) = target_main
             && !self
@@ -165,6 +188,7 @@ impl Router {
         {
             self.emit(json!({"kind":"error","code":"main_dispatch_failed"}));
         }
+        self.sync_idle_timer().await;
     }
 
     // Caller holds ingress. A finished task may still have undelivered steering IDs.
@@ -179,6 +203,7 @@ impl Router {
         let manager = self.main_context().await?;
         let tags = self.database(move |s| s.tags(input)).await?;
         self.database(move |s| s.assign_input(input)).await?;
+        self.cancel_idle_timer();
         let capacity = self.routing.scheduler.capacity_changes();
         let result = self
             .submit_model_task(
@@ -244,8 +269,11 @@ impl Router {
             self.on_main_turn_completed(&output, cancelled).await;
         }
         let _admission = self.routing.ingress.lock().await;
-        if self.accepting().is_ok() && self.start_waiting().await.is_err() {
-            self.emit(json!({"kind":"error","code":"main_dispatch_failed"}));
+        if self.accepting().is_ok() {
+            if self.start_waiting().await.is_err() {
+                self.emit(json!({"kind":"error","code":"main_dispatch_failed"}));
+            }
+            self.sync_idle_timer().await;
         }
     }
 

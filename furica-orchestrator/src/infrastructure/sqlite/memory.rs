@@ -1,7 +1,8 @@
 //! Global message memory. The journal sequence preserves global admission order.
-use super::{JournalStore, connection, long_term};
+use super::{JournalStore, attention, connection, long_term};
 use crate::{
     Error, Result,
+    attention::domain::build_attention_ignored_context,
     memory::domain::build_main_memory_context,
     prompts::application::{local_timezone, user_input},
 };
@@ -46,6 +47,7 @@ fn content(message: &Message, zone: &jiff::tz::TimeZone) -> Result<ModelMessage>
 pub(crate) struct LoadedMemory {
     pub target_category: MessageCategory,
     pub has_long_term: bool,
+    pub deferred_pending_injections: Vec<Uuid>,
     pub messages: Vec<(Option<Uuid>, ModelMessage)>,
 }
 
@@ -144,6 +146,11 @@ impl JournalStore {
             .map_err(|_| Error::storage())?;
         let message = read(&tx, target)?;
         let zone = local_timezone();
+        let is_acp_question = matches!(
+            &message.content,
+            MessageContent::Model(ModelMessage::ExecutionContext(data))
+                if data.get("acp_question").is_some()
+        );
         let mut target_content = content(&message, &zone)?;
         if classify {
             target_content = ModelMessage::ExecutionContext(
@@ -175,6 +182,25 @@ impl JournalStore {
         };
 
         let max_context_before_target = limit.saturating_sub(1);
+        let mut pending_injection_ids = Vec::new();
+        let mut pending_injection_messages = Vec::new();
+        if !classify && initial_main && max_context_before_target > 0 {
+            for event in attention::load_pending_ignore_events(&tx)? {
+                if pending_injection_messages.len() >= max_context_before_target {
+                    break;
+                }
+                let msg = ModelMessage::ExecutionContext(build_attention_ignored_context(&event));
+                let size = message_size(&msg);
+                if size <= remaining {
+                    remaining -= size;
+                    pending_injection_ids.push(event.event_id);
+                    pending_injection_messages.push(msg);
+                } else {
+                    // Stop on first event that exceeds budget so operation order is preserved.
+                    break;
+                }
+            }
+        }
         if !classify {
             // Reserve output headroom before optional history and long-term memory.
             let output_reserve = (bytes / 4).min(MAX_MAIN_OUTPUT_RESERVE_BYTES);
@@ -241,7 +267,7 @@ impl JournalStore {
             let max_history = if classify {
                 10usize.min(max_context_before_target)
             } else {
-                max_context_before_target
+                max_context_before_target.saturating_sub(pending_injection_messages.len())
             };
             while selected.len() < max_history {
                 let Some(row) = rows.next().map_err(|_| Error::storage())? else {
@@ -280,11 +306,11 @@ impl JournalStore {
             .map(|(_, id, m)| (Some(id), m))
             .collect();
         let mut has_long_term = false;
-        // Long-term memory uses only remaining budget after the current input,
+        // Long-term memory uses only remaining budget after the current input, pending ignore events,
         // output headroom, and recalled history.
         if !classify
             && initial_main
-            && messages.len() < max_context_before_target
+            && messages.len() + pending_injection_messages.len() < max_context_before_target
             && remaining > 0
             && let Ok((preferences, pitfalls)) = long_term::load_injected_memories(&tx)
             && let Some(memory_json) = build_main_memory_context(&preferences, &pitfalls, remaining)
@@ -295,8 +321,11 @@ impl JournalStore {
                 has_long_term = true;
             }
         }
+        for msg in pending_injection_messages {
+            messages.push((None, msg));
+        }
         messages.push((Some(target), target_content));
-        if !classify {
+        let deferred_pending_injections = if !classify {
             for id in injected {
                 tx.execute(
                     "INSERT INTO main_inputs(message_id,state) VALUES(?1,'consumed')",
@@ -304,16 +333,26 @@ impl JournalStore {
                 )
                 .map_err(|_| Error::storage())?;
             }
+            let deferred = if is_acp_question {
+                pending_injection_ids
+            } else {
+                attention::mark_pending_injections_consumed(&tx, &pending_injection_ids)?;
+                Vec::new()
+            };
             tx.execute(
                 "UPDATE main_inputs SET state='consumed' WHERE message_id=?1 AND state='assigned'",
                 [target.to_string()],
             )
             .map_err(|_| Error::storage())?;
-        }
+            deferred
+        } else {
+            Vec::new()
+        };
         tx.commit().map_err(|_| Error::storage())?;
         Ok(LoadedMemory {
             target_category: message.category,
             has_long_term,
+            deferred_pending_injections,
             messages,
         })
     }

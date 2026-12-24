@@ -119,6 +119,7 @@ impl Router {
             MessageCategory::Event,
             ModelMessage::ExecutionContext(json!({(key):event})),
             None,
+            None,
         )
         .await
     }

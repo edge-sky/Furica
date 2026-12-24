@@ -45,6 +45,7 @@ pub(super) enum Purpose {
     Route,
     Main,
     MemoryReview,
+    AttentionMaintenance,
     Subtask { parent: Uuid },
     Recognition,
     Speech,
@@ -59,6 +60,7 @@ impl Purpose {
             Self::Route => "route",
             Self::Main => "reply",
             Self::MemoryReview => "memory_review",
+            Self::AttentionMaintenance => "attention_maintenance",
             Self::Subtask { .. } => "subtask",
             Self::Recognition => "recognition",
             Self::Speech => "speech",
@@ -69,7 +71,7 @@ impl Purpose {
     }
 
     pub fn is_coprocessing(self) -> bool {
-        matches!(self, Self::MemoryReview)
+        matches!(self, Self::MemoryReview | Self::AttentionMaintenance)
     }
 }
 

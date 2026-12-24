@@ -1,0 +1,12 @@
+%% 范围：协处理模块
+%% 上层：flow.mmd
+%% 依据：furica-orchestrator/src/router/application/coprocessing/mod.rs; furica-orchestrator/src/router/application/coprocessing/attention.rs; furica-orchestrator/src/router/application/coprocessing/memory.rs; docs/coprocessing-proposal.md; docs/attention-proposal.md
+flowchart LR
+    facade["facade"]:::external <-->|查询与忽略| attention["attention"]
+    conversation["conversation"]:::external -->|对话活动与静默状态| coordination["mod"]
+    coordination --> attention
+    coordination --> memory["memory"]
+    attention & memory <-->|任务与结果| tasks["tasks"]:::external
+    attention & memory -->|读写记录| delivery["delivery"]:::external
+    attention -->|列表变更事件| facade
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4

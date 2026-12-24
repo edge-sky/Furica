@@ -1,0 +1,7 @@
+%% 范围：关注事项领域规则
+%% 上层：flow.mmd
+%% 依据：furica-orchestrator/src/attention/mod.rs; furica-orchestrator/src/attention/domain.rs
+flowchart LR
+    router["router"]:::external -->|维护输出校验、视图投影与静默配置| attention["domain"]
+    infrastructure["infrastructure"]:::external -->|忽略事件上下文装配与领域状态| attention
+    classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4

@@ -1,6 +1,6 @@
-%% 范围：SQLite 存储；只连接配置、主对话、长期记忆与路由/任务记录职责。
+%% 范围：SQLite 存储；只连接配置、主对话、长期记忆、关注事项与路由/任务记录职责。
 %% 上层：../flow.mmd
-%% 依据：furica-orchestrator/src/infrastructure/sqlite/mod.rs; furica-orchestrator/src/infrastructure/sqlite/configuration.rs; furica-orchestrator/src/infrastructure/sqlite/journal.rs; furica-orchestrator/src/infrastructure/sqlite/routing.rs; furica-orchestrator/src/infrastructure/sqlite/memory.rs; furica-orchestrator/src/infrastructure/sqlite/long_term.rs
+%% 依据：furica-orchestrator/src/infrastructure/sqlite/mod.rs; furica-orchestrator/src/infrastructure/sqlite/configuration.rs; furica-orchestrator/src/infrastructure/sqlite/journal.rs; furica-orchestrator/src/infrastructure/sqlite/routing.rs; furica-orchestrator/src/infrastructure/sqlite/memory.rs; furica-orchestrator/src/infrastructure/sqlite/long_term.rs; furica-orchestrator/src/infrastructure/sqlite/attention.rs
 %% 下钻：configuration.mmd
 flowchart LR
     caller["外部：启动与应用用例"]:::external
@@ -8,13 +8,15 @@ flowchart LR
     journal["journal<br/>主对话、Agent 调用索引与接收凭据"]
     memory["memory<br/>全局消息标签、待执行 ID 与上下文读取"]
     long_term["long_term<br/>回顾进度与长期记忆"]
+    attention["attention<br/>关注事项、忽略事件与协处理游标"]
     routing["routing<br/>任务状态与任务记录"]
     db["外部：SQLite 数据库"]:::external
     caller <--> memory
     caller <--> long_term
-    memory --> long_term
+    caller <--> attention
+    memory --> long_term & attention
     caller <-->|"打开、读取与保存配置"| configuration
     caller <-->|"业务记录与保存确认"| journal
     caller <-->|"查询与保存路由及任务状态"| routing
-    configuration & journal & routing & memory & long_term <-->|"事务读写"| db
+    configuration & journal & routing & memory & long_term & attention <-->|"事务读写"| db
     classDef external fill:#f6f6f6,stroke:#999,stroke-dasharray:4 4;

@@ -11,7 +11,8 @@ impl JournalStore {
             UPDATE task_runs SET state='Cancelled', error='orchestrator restarted' WHERE state='Running';
             CREATE TABLE IF NOT EXISTS task_records(task_id TEXT NOT NULL, sequence INTEGER NOT NULL, document TEXT NOT NULL, PRIMARY KEY(task_id,sequence));")
             .map_err(|_| Error::storage())?;
-        super::super::long_term::create_tables(&db)
+        super::super::long_term::create_tables(&db)?;
+        super::super::attention::create_tables(&db)
     }
     pub fn task_event(
         &self,

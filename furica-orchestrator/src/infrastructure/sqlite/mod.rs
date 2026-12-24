@@ -1,10 +1,12 @@
 //! SQLite persistence for orchestrator configuration and session messages.
+mod attention;
 mod configuration;
 mod journal;
 mod long_term;
 mod memory;
 mod migrate_journal;
 
+pub(crate) use attention::{AttentionBatch, AttentionDialogueEntry};
 pub use configuration::ConfigStore;
 pub use journal::JournalStore;
 pub(crate) use long_term::{MemoryCommitMode, ReviewBatch, ReviewTurn};

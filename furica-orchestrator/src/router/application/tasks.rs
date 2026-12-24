@@ -53,6 +53,7 @@ impl TaskCallback for Callback {
             .map_err(|e| furica_executor::Error::State(e.to_string()))?;
         let target_category = loaded_memory.target_category;
         let has_long_term = loaded_memory.has_long_term;
+        let deferred_pending_injections = loaded_memory.deferred_pending_injections;
         let mut records = loaded_memory.messages;
         if self.purpose == Purpose::Main
             && let Some((_, target)) = records.last_mut()
@@ -67,6 +68,11 @@ impl TaskCallback for Callback {
                 } else {
                     Err(furica_executor::Error::Cancelled)
                 };
+            }
+            if !deferred_pending_injections.is_empty() {
+                host.database(move |s| s.consume_pending_injections(&deferred_pending_injections))
+                    .await
+                    .map_err(|e| furica_executor::Error::State(e.to_string()))?;
             }
             if target_category == MessageCategory::UserInput
                 && let Some(answer) = &self.output.answer
@@ -330,7 +336,8 @@ impl Router {
             Purpose::Route => "route",
             Purpose::Main
             | Purpose::Subtask { .. }
-            | Purpose::MemoryReview => "reply",
+            | Purpose::MemoryReview
+            | Purpose::AttentionMaintenance => "reply",
             _ => return Err(Error::conflict()),
         };
         let model = components.model_for(model_purpose).ok_or_else(|| {
@@ -521,6 +528,7 @@ impl Router {
         match task.purpose {
             Purpose::Route
             | Purpose::MemoryReview
+            | Purpose::AttentionMaintenance
             | Purpose::Recognition
             | Purpose::History => {
                 if let Ok(mut sender) = task.done.lock()
@@ -649,6 +657,7 @@ impl Router {
         Ok(())
     }
     pub(in crate::router) async fn stop_routed_tasks(&self) -> Result<()> {
+        self.cancel_idle_timer();
         self.routing.scheduler.cancel_all().await?;
         self.routing
             .questions

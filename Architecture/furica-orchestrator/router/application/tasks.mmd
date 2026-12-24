@@ -5,6 +5,7 @@ flowchart LR
     executor["Executor"]:::external <-->|任务、控制与响应| tasks["tasks"]
     tasks <-->|工具请求与结果| tools["tools"]:::external
     tasks <--> conversation["conversation"]:::external
+    tasks <--> coprocessing["coprocessing"]:::external
     tasks --> delivery["delivery"]:::external
     tasks --> events["events"]:::external
     tasks --> output["output"]:::external

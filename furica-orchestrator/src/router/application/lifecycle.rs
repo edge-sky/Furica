@@ -7,6 +7,7 @@ impl Router {
             return Ok(());
         }
         self.lifetime.cancel();
+        self.cancel_idle_timer();
         let mut state = self.state.lock().await;
         let voice = self
             .close_voice_locked(&mut state, "orchestrator_shutdown")

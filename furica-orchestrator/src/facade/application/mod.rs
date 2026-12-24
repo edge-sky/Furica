@@ -64,6 +64,14 @@ impl Orchestrator {
         self.router.pending_questions().await
     }
 
+    pub async fn attention_items(&self) -> Result<Value> {
+        self.router.attention_items().await
+    }
+
+    pub async fn ignore_attention(&self, id: Uuid) -> Result<()> {
+        self.router.ignore_attention(id).await
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<Value> {
         self.router.subscribe()
     }
