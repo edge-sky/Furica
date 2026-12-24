@@ -11,7 +11,7 @@ flowchart LR
     lifecycle["lifecycle<br/>启动、停止与退出协调"]
     orchestrator["外部：Orchestrator"]:::external
     platform["外部：平台能力"]:::external
-    ui <-->|文字、控制与答复| entry["ShellState"]
+    ui <-->|"文字、控制、答复、关注事项与后台任务"| entry["ShellState"]
     entry <--> orchestrator
     entry <-->|"ACP 官方目录与安装"| platform
     ui <-->|"配置"| configuration

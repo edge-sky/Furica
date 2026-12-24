@@ -123,6 +123,10 @@ async fn task_queries_reuse_orchestrator_projection_and_durable_history() {
     assert_eq!(page[0]["task_id"], task.to_string());
     assert_eq!(page[0]["purpose"], "reply");
     assert_eq!(
+        state.dispatch("background_tasks", json!({})).await.unwrap(),
+        json!([])
+    );
+    assert_eq!(
         state.dispatch("tasks", json!({"offset":1})).await.unwrap(),
         json!([])
     );
@@ -185,6 +189,14 @@ async fn queries_and_interrupt_do_not_wait_for_platform_gate_and_exit_rejects_ne
         );
         assert_eq!(state.dispatch("tasks", json!({})).await.unwrap(), json!([]));
         assert_eq!(
+            state.dispatch("attention_items", json!({})).await.unwrap(),
+            json!([])
+        );
+        assert_eq!(
+            state.dispatch("background_tasks", json!({})).await.unwrap(),
+            json!([])
+        );
+        assert_eq!(
             state.dispatch("interrupt", json!({})).await.unwrap(),
             Value::Null
         );
@@ -195,6 +207,27 @@ async fn queries_and_interrupt_do_not_wait_for_platform_gate_and_exit_rejects_ne
     state.shutdown().await.unwrap();
     assert_eq!(
         state.dispatch("health", json!({})).await.unwrap_err(),
+        "客户端正在退出"
+    );
+    assert_eq!(
+        state
+            .dispatch("attention_items", json!({}))
+            .await
+            .unwrap_err(),
+        "客户端正在退出"
+    );
+    assert_eq!(
+        state
+            .dispatch("background_tasks", json!({}))
+            .await
+            .unwrap_err(),
+        "客户端正在退出"
+    );
+    assert_eq!(
+        state
+            .dispatch("ignore_attention", json!({"id": Uuid::new_v4()}))
+            .await
+            .unwrap_err(),
         "客户端正在退出"
     );
 }
@@ -286,4 +319,64 @@ async fn question_ipc_requires_both_identifiers_and_a_pending_request() {
             .starts_with("interaction_conflict:")
     );
     state.orchestrator.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn attention_ipc_lists_items_validates_id_and_propagates_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = shell(dir.path()).await;
+    assert_eq!(
+        state.dispatch("attention_items", json!({})).await.unwrap(),
+        json!([])
+    );
+    assert_eq!(
+        state
+            .dispatch("ignore_attention", json!({}))
+            .await
+            .unwrap_err(),
+        "缺少 id"
+    );
+    assert_eq!(
+        state
+            .dispatch("ignore_attention", json!({"id": 123}))
+            .await
+            .unwrap_err(),
+        "缺少 id"
+    );
+    assert_eq!(
+        state
+            .dispatch("ignore_attention", json!({"id": "bad-id"}))
+            .await
+            .unwrap_err(),
+        "无效的 id"
+    );
+    match state
+        .dispatch("ignore_attention", json!({"id": Uuid::new_v4()}))
+        .await
+    {
+        Ok(value) => assert_eq!(value, Value::Null),
+        Err(error) => assert!(
+            error.as_str().is_some_and(|message| message.contains(": ")),
+            "unexpected error shape: {error:?}"
+        ),
+    }
+
+    // Stop Orchestrator directly and break storage access without setting Shell's exit flag
+    // so both attention operations exercise Orchestrator error propagation.
+    state.orchestrator.shutdown().await.unwrap();
+    let database = dir.path().join("data/configuration.sqlite3");
+    let _ = std::fs::remove_file(&database);
+    let _ = std::fs::create_dir(&database);
+    for (operation, args) in [
+        ("attention_items", json!({})),
+        ("ignore_attention", json!({"id": Uuid::new_v4()})),
+    ] {
+        let error = state.dispatch(operation, args).await.unwrap_err();
+        let message = error.as_str().unwrap();
+        assert_ne!(message, "客户端正在退出");
+        assert!(
+            message.contains(": "),
+            "expected orchestrator_error format for {operation}, got: {message}"
+        );
+    }
 }

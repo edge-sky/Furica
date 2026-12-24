@@ -33,20 +33,21 @@ class Element {
   requestSubmit() { return this.onsubmit?.({ preventDefault() {} }); }
 }
 
-async function page(invoke, selectPath = () => null, prepare) {
+async function page(invoke, selectPath = () => null, prepare, prepareDoc) {
   const root = fileURLToPath(new URL("../ui/", import.meta.url));
   const html = await readFile(resolve(root, "index.html"), "utf8");
   const elements = new Map([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => [m[1], new Element()]));
   for (const tag of html.matchAll(/<[^>]+\bid="([^"]+)"[^>]*>/g)) elements.get(tag[1]).hidden = /\bhidden\b/.test(tag[0]);
   const listeners = new Map(), calls = [], modules = new Map(), timers = [];
+  const doc = {
+    body: new Element("body"), addEventListener() {},
+    getElementById: (id) => { assert.ok(elements.has(id), `Missing HTML element ${id}`); return elements.get(id); },
+    createElement: (tag) => new Element(tag), createElementNS: (tag) => new Element(tag),
+    createTextNode: (text) => ({ textContent: text }),
+  };
   const context = createContext({
     URL, crypto: webcrypto,
-    document: {
-      body: new Element(), addEventListener() {},
-      getElementById: (id) => { assert.ok(elements.has(id), `Missing HTML element ${id}`); return elements.get(id); },
-      createElement: (tag) => new Element(tag), createElementNS: (tag) => new Element(tag),
-      createTextNode: (text) => ({ textContent: text }),
-    },
+    document: doc,
     window: { addEventListener() {}, __TAURI__: {
       core: { invoke: async (command, payload) => {
         if (command === "select_local_path") {
@@ -72,12 +73,13 @@ async function page(invoke, selectPath = () => null, prepare) {
     return module;
   }
   prepare?.(elements);
+  prepareDoc?.(elements, doc);
   await (await load(resolve(root, "app.js"))).evaluate();
   // Flush the app's asynchronous listener registration and initial refresh.
   for (let i = 0; i < 30; ++i) await Promise.resolve();
   const get = (id) => elements.get(id);
   return {
-    get, calls, timers,
+    get, calls, timers, document: doc,
     async flush() { for (const fn of timers.splice(0)) fn(); for (let i = 0; i < 40; i++) await Promise.resolve(); },
     emit: (payload) => listeners.get("orchestrator-event")({ payload }),
     refresh: () => get("refresh").onclick(),
@@ -1358,4 +1360,619 @@ test("the conversation is the only non-settings surface and does not query remov
   assert.equal(ui.get("workspace").dataset.view, "conversation");
   await ui.get("config-active").onclick();
   assert.ok(ui.calls.some((call) => call.operation === "configuration_active"));
+});
+
+test("attention entry stays visible when empty, renders safe popover rows, and collapses on Escape", async () => {
+  const html = await readFile(new URL("../ui/index.html", import.meta.url), "utf8");
+  assert.match(html, /<h2 id="attention-heading">Furica 可能关注的事<\/h2>/);
+  const emptyUi = await page((op) => op === "attention_items" ? [] : null);
+  assert.equal(emptyUi.get("taskbar").hidden, false);
+  assert.equal(emptyUi.get("attention-entry").hidden, false);
+  assert.equal(emptyUi.get("attention-entry").dataset.open, "false");
+  assert.equal(emptyUi.get("attention-trigger").getAttribute("aria-expanded"), "false");
+  assert.equal(emptyUi.get("attention-list").children.length, 1);
+  assert.equal(emptyUi.get("attention-list").children[0].textContent, "暂无关注事项");
+  emptyUi.get("attention-entry").onpointerenter({ pointerType: "mouse" });
+  assert.equal(emptyUi.get("attention-entry").dataset.open, "true");
+  assert.equal(emptyUi.get("attention-trigger").getAttribute("aria-expanded"), "true");
+
+  const items = [
+    { id: "att-1", title: "<b>确定发布范围</b>", progress: "<script>alert(1)</script> 等待确认 Windows 版" },
+    { id: "att-2", title: "确认 macOS 安装包能否发布", progress: "" },
+  ];
+  const ui = await page((op) => op === "attention_items" ? items : null, undefined, undefined, (elements, doc) => {
+    doc.activeElement = elements.get("attention-trigger");
+    elements.get("attention-trigger").parentNode = elements.get("attention-entry");
+  });
+  assert.equal(ui.get("attention-entry").dataset.open, "false");
+  assert.equal(ui.get("attention-trigger").getAttribute("aria-expanded"), "false");
+
+  ui.get("attention-entry").onpointerenter({ pointerType: "mouse" });
+  assert.equal(ui.get("attention-entry").dataset.open, "true");
+  assert.equal(ui.get("attention-trigger").getAttribute("aria-expanded"), "true");
+
+  const rows = ui.get("attention-list").children;
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].children[0].children[0].textContent, "<b>确定发布范围</b>");
+  assert.equal(rows[0].children[0].children[1].textContent, "<script>alert(1)</script> 等待确认 Windows 版");
+  assert.equal(nodesByTag(ui.get("attention-list"), "SCRIPT").length, 0);
+  assert.equal(nodesByTag(ui.get("attention-list"), "B").length, 0);
+  assert.equal(rows[0].children[1].type, "button");
+  assert.equal(rows[0].children[1].textContent, "忽略");
+  assert.equal(rows[0].children[1].getAttribute("aria-label"), "忽略：<b>确定发布范围</b>");
+  assert.equal(rows[1].children[0].children.length, 1);
+  assert.equal(rows[1].children[0].children[0].textContent, "确认 macOS 安装包能否发布");
+
+  let focusedTrigger = false;
+  ui.get("attention-trigger").focus = () => {
+    focusedTrigger = true;
+    ui.get("attention-entry").onfocusin();
+  };
+  let prevented = false;
+  ui.get("taskbar").onkeydown({ key: "Escape", preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(focusedTrigger, true);
+  assert.equal(ui.get("attention-entry").dataset.open, "false");
+  assert.equal(ui.get("attention-trigger").getAttribute("aria-expanded"), "false");
+});
+
+test("attention list updates on events, refresh and returning from settings, ignoring stale responses", async () => {
+  let current = [];
+  const pendingReads = [];
+  let holdReads = false;
+  const ui = await page((op) => {
+    if (op === "configuration") return { workspace: "/workspace", speech: null };
+    if (op === "attention_items") {
+      if (holdReads) {
+        return new Promise((resolve, reject) => pendingReads.push({ resolve, reject }));
+      }
+      return current.slice();
+    }
+    return null;
+  });
+  assert.equal(ui.get("attention-entry").hidden, false);
+  assert.equal(ui.get("attention-list").children[0].textContent, "暂无关注事项");
+
+  // attention_changed refreshes only attention without scheduling a full history refresh.
+  current = [{ id: "att-1", title: "核对日志", progress: "等待采样" }];
+  ui.emit({ kind: "attention_changed" });
+  assert.equal(ui.timers.length, 0);
+  await ui.flush();
+  assert.equal(ui.get("attention-list").children.length, 1);
+  assert.equal(ui.get("attention-list").children[0].children[0].children[0].textContent, "核对日志");
+
+  // Manual refresh picks up updated items.
+  current = [
+    { id: "att-1", title: "核对日志", progress: "已完成一半" },
+    { id: "att-2", title: "确认签名证书", progress: "等待检查" },
+  ];
+  await ui.refresh();
+  assert.equal(ui.get("attention-list").children.length, 2);
+
+  // Out-of-order concurrent responses: newer result wins; late older response and late failure are ignored.
+  holdReads = true;
+  ui.emit({ kind: "attention_changed" });
+  ui.emit({ kind: "resync" });
+  ui.emit({ kind: "attention_changed" });
+  assert.equal(pendingReads.length, 3);
+  const [first, second, third] = pendingReads.splice(0);
+  third.resolve([{ id: "att-3", title: "最新事项", progress: "进行中" }]);
+  await ui.flush();
+  assert.equal(ui.get("attention-list").children.length, 1);
+  assert.equal(ui.get("attention-list").children[0].children[0].children[0].textContent, "最新事项");
+  first.resolve([{ id: "stale", title: "过期事项", progress: "不应覆盖" }]);
+  second.reject(new Error("stale failure"));
+  await ui.flush();
+  assert.equal(ui.get("attention-list").children.length, 1);
+  assert.equal(ui.get("attention-list").children[0].children[0].children[0].textContent, "最新事项");
+  assert.equal(ui.get("error").hidden, true);
+  assert.equal(ui.get("attention-feedback").hidden, true);
+
+  // Returning from settings refreshes attention items while preserving draft.
+  holdReads = false;
+  ui.get("input").value = "保留草稿";
+  ui.get("attention-entry").onpointerenter({ pointerType: "mouse" });
+  assert.equal(ui.get("attention-entry").dataset.open, "true");
+  await ui.get("settings").onclick();
+  assert.equal(ui.get("conversation").hidden, true);
+  assert.equal(ui.get("attention-entry").dataset.open, "false");
+  current = [{ id: "att-4", title: "设置后更新", progress: "待确认" }];
+  ui.get("config-close").onclick();
+  await ui.flush();
+  assert.equal(ui.get("conversation").hidden, false);
+  assert.equal(ui.get("attention-list").children[0].children[0].children[0].textContent, "设置后更新");
+  assert.equal(ui.get("input").value, "保留草稿");
+});
+
+test("ignoring an attention item prevents re-entry, retries after failure, and never submits chat or voice", async () => {
+  let items = [
+    { id: "att-1", title: "确定发布范围", progress: "等你确认是否包含 Windows 版" },
+    { id: "att-2", title: "确认 macOS 安装包能否发布", progress: "等待签名检查" },
+  ];
+  let ignoreAttempt = 0;
+  let settleIgnore;
+  let holdRead = false;
+  let resolveStaleRead;
+  const ui = await page((op, args) => {
+    if (op === "health") return { voice_available: true, voice_channel_id: "voice-1" };
+    if (op === "attention_items") {
+      if (holdRead) return new Promise((resolve) => { resolveStaleRead = resolve; });
+      return items.slice();
+    }
+    if (op === "ignore_attention") {
+      ignoreAttempt += 1;
+      return new Promise((resolve, reject) => { settleIgnore = { resolve, reject, args }; });
+    }
+    return null;
+  });
+  ui.get("input").value = "正在输入的消息";
+  ui.get("attention-entry").onpointerenter({ pointerType: "mouse" });
+  assert.equal(ui.get("attention-entry").dataset.open, "true");
+
+  const ignoreButton = (index) => ui.get("attention-list").children[index].children[1];
+
+  // First click starts ignore; row remains until confirmed and duplicate clicks are ignored.
+  const firstAttempt = ignoreButton(0).onclick();
+  assert.equal(ignoreAttempt, 1);
+  assert.equal(ui.get("attention-list").children.length, 2);
+  assert.equal(ignoreButton(0).disabled, true);
+  assert.equal(ignoreButton(0).getAttribute("aria-busy"), "true");
+  assert.equal(ignoreButton(0).textContent, "忽略中…");
+  await ignoreButton(0).onclick();
+  assert.equal(ignoreAttempt, 1);
+
+  // An in-flight refresh keeps the pending item disabled and still prevents re-entry.
+  ui.emit({ kind: "attention_changed" });
+  await ui.flush();
+  assert.equal(ignoreButton(0).disabled, true);
+  await ignoreButton(0).onclick();
+  assert.equal(ignoreAttempt, 1);
+
+  // Failure retains the row, reports inline in the list (not global #error), and allows retry.
+  settleIgnore.reject(new Error("storage_unavailable: disk busy"));
+  await firstAttempt;
+  assert.equal(ui.get("attention-list").children.length, 2);
+  assert.equal(ignoreButton(0).disabled, false);
+  assert.equal(ignoreButton(0).getAttribute("aria-busy"), "false");
+  assert.equal(ignoreButton(0).textContent, "忽略");
+  assert.equal(ui.get("attention-feedback").hidden, false);
+  assert.match(ui.get("attention-feedback").textContent, /确定发布范围/);
+  assert.match(ui.get("attention-feedback").textContent, /disk busy/);
+  assert.equal(ui.get("error").hidden, true);
+
+  // Start a slow attention_items read before retrying ignore to ensure stale read cannot resurrect it.
+  holdRead = true;
+  ui.emit({ kind: "attention_changed" });
+  const retry = ignoreButton(0).onclick();
+  assert.equal(ignoreAttempt, 2);
+  assert.deepEqual(JSON.parse(JSON.stringify(settleIgnore.args)), { id: "att-1" });
+  items = items.slice(1);
+  settleIgnore.resolve(null);
+  await retry;
+  assert.equal(ui.get("attention-list").children.length, 1);
+  assert.equal(ui.get("attention-feedback").hidden, true);
+  assert.match(ui.get("attention-announcement").textContent, /确定发布范围/);
+
+  // Late resolution of the pre-ignore read must not bring att-1 back.
+  resolveStaleRead([
+    { id: "att-1", title: "确定发布范围", progress: "旧快照" },
+    { id: "att-2", title: "确认 macOS 安装包能否发布", progress: "等待签名检查" },
+  ]);
+  await ui.flush();
+  assert.equal(ui.get("attention-list").children.length, 1);
+  assert.equal(ui.get("attention-list").children[0].dataset.id, "att-2");
+
+  // Ignoring the last remaining item keeps the icon visible and renders the empty state.
+  holdRead = false;
+  const lastIgnore = ignoreButton(0).onclick();
+  items = [];
+  settleIgnore.resolve(null);
+  await lastIgnore;
+  assert.equal(ui.get("attention-entry").hidden, false);
+  assert.equal(ui.get("attention-list").children.length, 1);
+  assert.equal(ui.get("attention-list").children[0].textContent, "暂无关注事项");
+
+  // No chat submission, voice changes, or draft loss occurred.
+  assert.equal(ui.get("input").value, "正在输入的消息");
+  assert.equal(ui.get("voice").getAttribute("aria-pressed"), "true");
+  assert.equal(ui.calls.some((call) => ["input", "interrupt", "voice_start", "voice_stop", "voice_pause", "voice_resume"].includes(call.operation)), false);
+});
+
+test("attention ignore handles HTMLCollection children and restores focus without stealing user focus", async () => {
+  // Simulate real DOM HTMLCollection (indexed + length, no Array.prototype.at) and focus loss on detach/disable.
+  function htmlCollection(list) {
+    return new Proxy(list, {
+      get(target, prop) {
+        if (prop === "length") return target.length;
+        if (prop === Symbol.iterator) return () => target[Symbol.iterator]();
+        if (typeof prop === "string" && /^\d+$/.test(prop)) return target[Number(prop)];
+        return undefined;
+      },
+    });
+  }
+  function attachRealDomSemantics(elements, doc) {
+    doc.activeElement = doc.body;
+    const isConnected = (node) => {
+      for (let cur = node; cur; cur = cur.parentNode) if (cur === doc.body) return true;
+      return false;
+    };
+    const enhance = (el) => {
+      const backing = Array.isArray(el.children) ? el.children : [];
+      const collection = htmlCollection(backing);
+      Object.defineProperty(el, "children", { configurable: true, get: () => collection });
+      el.insertBefore = function (node, before) {
+        node.remove?.();
+        node.parentNode = this;
+        backing.splice(before ? backing.indexOf(before) : backing.length, 0, node);
+      };
+      el.remove = function () {
+        if (this.parentNode) {
+          const idx = Array.prototype.indexOf.call(this.parentNode.children, this);
+          if (idx >= 0) backingRemove(this.parentNode, idx);
+        }
+        this.parentNode = null;
+        if (doc.activeElement && !isConnected(doc.activeElement)) doc.activeElement = doc.body;
+      };
+      el._backing = backing;
+      el.replaceChildren = function (...nodes) {
+        for (const child of backing.splice(0)) child.parentNode = null;
+        this.textContent = "";
+        this.append(...nodes);
+        if (doc.activeElement && !isConnected(doc.activeElement)) doc.activeElement = doc.body;
+      };
+      let disabled = el.disabled;
+      Object.defineProperty(el, "disabled", {
+        configurable: true,
+        get: () => disabled,
+        set(value) {
+          disabled = Boolean(value);
+          if (disabled && doc.activeElement === el) doc.activeElement = doc.body;
+        },
+      });
+      el.focus = function () {
+        if (!this.disabled && !this.hidden) doc.activeElement = this;
+      };
+      return el;
+    };
+    const backingRemove = (parent, idx) => parent._backing?.splice(idx, 1);
+    for (const el of elements.values()) {
+      enhance(el);
+      el.parentNode = doc.body;
+    }
+    elements.get("attention-entry").parentNode = elements.get("taskbar");
+    elements.get("attention-trigger").parentNode = elements.get("attention-entry");
+    elements.get("attention-panel").parentNode = elements.get("attention-entry");
+    elements.get("attention-list").parentNode = elements.get("attention-panel");
+    const origCreate = doc.createElement;
+    doc.createElement = (tag) => enhance(origCreate(tag));
+  }
+
+  let items = [
+    { id: "a", title: "事项 A", progress: "进展 A" },
+    { id: "b", title: "事项 B", progress: "进展 B" },
+  ];
+  let pendingIgnore;
+  const ui = await page((op, args) => {
+    if (op === "attention_items") return items.slice();
+    if (op === "ignore_attention") {
+      return new Promise((resolve, reject) => { pendingIgnore = { resolve, reject, args }; });
+    }
+    return null;
+  }, undefined, undefined, attachRealDomSemantics);
+
+  ui.get("attention-entry").onfocusin();
+  const rowButton = (index) => {
+    const row = ui.get("attention-list").children[index];
+    return row.children[row.children.length - 1];
+  };
+  assert.equal(ui.get("attention-list").children.at, undefined, "fixture must enforce HTMLCollection without .at()");
+
+  // 1. Focused failure retains row and restores focus to retry button without throwing on HTMLCollection.
+  rowButton(0).focus();
+  assert.equal(ui.document.activeElement, rowButton(0));
+  const failedAttempt = rowButton(0).onclick();
+  // Simulated browser focusout with relatedTarget=null when disabled must not close while ignore is busy.
+  ui.get("attention-entry").onfocusout({ relatedTarget: null });
+  assert.equal(ui.get("attention-entry").dataset.open, "true");
+  assert.equal(ui.document.activeElement, ui.document.body);
+  pendingIgnore.reject(new Error("storage_unavailable: busy"));
+  await failedAttempt;
+  assert.equal(ui.get("attention-list").children.length, 2);
+  assert.match(ui.get("attention-feedback").textContent, /busy/);
+  assert.equal(ui.document.activeElement, rowButton(0));
+
+  // 2. Focused success removes item A without misreporting error and moves focus to adjacent item B button.
+  const retry = rowButton(0).onclick();
+  items = items.slice(1);
+  pendingIgnore.resolve(null);
+  await retry;
+  assert.equal(ui.get("attention-feedback").hidden, true);
+  assert.equal(ui.get("attention-list").children.length, 1);
+  assert.equal(ui.get("attention-list").children[0].dataset.id, "b");
+  assert.equal(ui.document.activeElement, rowButton(0));
+
+  // 3. Focused last item shows empty state and moves focus to #attention-trigger.
+  const finishLast = rowButton(0).onclick();
+  items = [];
+  pendingIgnore.resolve(null);
+  await finishLast;
+  assert.equal(ui.get("attention-entry").hidden, false);
+  assert.equal(ui.get("attention-list").children[0].textContent, "暂无关注事项");
+  assert.equal(ui.document.activeElement, ui.get("attention-trigger"));
+
+  // 4. Moving focus elsewhere while ignore is in flight must NOT be stolen on success or failure.
+  items = [
+    { id: "c", title: "事项 C", progress: "进展 C" },
+    { id: "d", title: "事项 D", progress: "进展 D" },
+  ];
+  ui.emit({ kind: "attention_changed" });
+  await ui.flush();
+  ui.get("attention-entry").onfocusin();
+
+  rowButton(0).focus();
+  const ignoreC = rowButton(0).onclick();
+  ui.get("refresh").focus();
+  assert.equal(ui.document.activeElement, ui.get("refresh"));
+  items = items.slice(1);
+  pendingIgnore.resolve(null);
+  await ignoreC;
+  assert.equal(ui.get("attention-list").children.length, 1);
+  assert.equal(ui.document.activeElement, ui.get("refresh"));
+
+  rowButton(0).focus();
+  const failD = rowButton(0).onclick();
+  ui.get("input").focus();
+  assert.equal(ui.document.activeElement, ui.get("input"));
+  pendingIgnore.reject(new Error("temporary"));
+  await failD;
+  assert.equal(ui.get("attention-list").children.length, 1);
+  assert.equal(ui.document.activeElement, ui.get("input"));
+});
+
+test("background tasks icon toggles spinner, syncs on events and settings return, and ignores stale reads", async () => {
+  let tasks = [];
+  const pendingReads = [];
+  let holdReads = false;
+  let failRead = false;
+  const ui = await page((op) => {
+    if (op === "configuration") return { workspace: "/workspace", speech: null };
+    if (op === "background_tasks") {
+      if (holdReads) return new Promise((resolve, reject) => pendingReads.push({ resolve, reject }));
+      if (failRead) throw new Error("backend busy");
+      return tasks.slice();
+    }
+    return null;
+  });
+
+  // Idle state: static list icon visible, blue spinner hidden, empty state text in popover.
+  const html = await readFile(new URL("../ui/index.html", import.meta.url), "utf8");
+  assert.match(html, /<h2 id="tasks-heading">后台任务<\/h2>/);
+  assert.equal(ui.get("tasks-idle").hidden, false);
+  assert.equal(ui.get("tasks-spinner").hidden, true);
+  assert.equal(ui.get("tasks-trigger").dataset.running, "false");
+  assert.equal(ui.get("tasks-list").children.length, 1);
+  assert.equal(ui.get("tasks-list").children[0].textContent, "暂无运行中的任务");
+
+  // Running tasks: blue spinner replaces static list, safe text titles rendered (including identical titles).
+  tasks = [
+    { title: "<b>整理今天的会议纪要</b>" },
+    { title: "检查语音输入的测试日志" },
+    { title: "检查语音输入的测试日志" },
+    { title: "   " },
+  ];
+  ui.emit({ kind: "background_tasks_changed" });
+  assert.equal(ui.timers.length, 0);
+  await ui.flush();
+  assert.equal(ui.get("tasks-spinner").hidden, false);
+  assert.equal(ui.get("tasks-idle").hidden, true);
+  assert.equal(ui.get("tasks-trigger").dataset.running, "true");
+  assert.deepEqual(ui.get("tasks-list").children.map((node) => node.textContent), [
+    "<b>整理今天的会议纪要</b>",
+    "检查语音输入的测试日志",
+    "检查语音输入的测试日志",
+  ]);
+  assert.equal(nodesByTag(ui.get("tasks-list"), "B").length, 0);
+  assert.equal(nodesByTag(ui.get("tasks-list"), "BUTTON").length, 0);
+
+  // Out-of-order concurrent reads: latest wins, stale success and stale error are ignored.
+  holdReads = true;
+  ui.emit({ kind: "background_tasks_changed" });
+  ui.emit({ kind: "resync" });
+  ui.emit({ kind: "background_tasks_changed" });
+  assert.equal(pendingReads.length, 3);
+  const [first, second, third] = pendingReads.splice(0);
+  third.resolve([{ title: "最新后台任务" }]);
+  await ui.flush();
+  assert.deepEqual(ui.get("tasks-list").children.map((node) => node.textContent), ["最新后台任务"]);
+  first.resolve([{ title: "过期任务" }]);
+  second.reject(new Error("stale failure"));
+  await ui.flush();
+  assert.deepEqual(ui.get("tasks-list").children.map((node) => node.textContent), ["最新后台任务"]);
+  assert.equal(ui.get("error").hidden, true);
+  assert.equal(ui.get("tasks-feedback").hidden, true);
+
+  // Error while popover is open shows inline feedback rather than global error banner, and clears on close.
+  holdReads = false;
+  failRead = true;
+  ui.get("tasks-entry").onpointerenter({ pointerType: "mouse" });
+  ui.emit({ kind: "background_tasks_changed" });
+  await ui.flush();
+  assert.equal(ui.get("tasks-feedback").hidden, false);
+  assert.match(ui.get("tasks-feedback").textContent, /backend busy/);
+  assert.equal(ui.get("error").hidden, true);
+  ui.get("tasks-entry").onpointerleave({ pointerType: "mouse" });
+  assert.equal(ui.get("tasks-feedback").hidden, true);
+
+  // Returning from settings refreshes background tasks and restores idle icon when empty.
+  failRead = false;
+  tasks = [];
+  await ui.get("settings").onclick();
+  ui.get("config-close").onclick();
+  await ui.flush();
+  assert.equal(ui.get("tasks-spinner").hidden, true);
+  assert.equal(ui.get("tasks-idle").hidden, false);
+  assert.equal(ui.get("tasks-list").children[0].textContent, "暂无运行中的任务");
+});
+
+test("taskbar popovers are mutually exclusive across hover, focus, touch, Escape and outside pointerdown", async () => {
+  const docListeners = new Map();
+  const ui = await page(() => [], undefined, undefined, (elements, doc) => {
+    doc.addEventListener = (type, fn) => {
+      const list = docListeners.get(type) ?? [];
+      list.push(fn);
+      docListeners.set(type, list);
+    };
+    elements.get("attention-entry").parentNode = elements.get("taskbar");
+    elements.get("tasks-entry").parentNode = elements.get("taskbar");
+    elements.get("attention-trigger").parentNode = elements.get("attention-entry");
+    elements.get("tasks-trigger").parentNode = elements.get("tasks-entry");
+  });
+
+  // Hover switches mutually exclusively and collapses on leave.
+  ui.get("attention-entry").onpointerenter({ pointerType: "mouse" });
+  assert.equal(ui.get("attention-entry").dataset.open, "true");
+  assert.equal(ui.get("tasks-entry").dataset.open, "false");
+  ui.get("tasks-entry").onpointerenter({ pointerType: "mouse" });
+  assert.equal(ui.get("attention-entry").dataset.open, "false");
+  assert.equal(ui.get("tasks-entry").dataset.open, "true");
+  ui.get("tasks-entry").onpointerleave({ pointerType: "mouse" });
+  assert.equal(ui.get("tasks-entry").dataset.open, "false");
+
+  // Touch tap toggles open/closed even when browser fires focusin between pointerdown and click.
+  ui.get("tasks-entry").onpointerenter({ pointerType: "touch" });
+  assert.equal(ui.get("tasks-entry").dataset.open, "false");
+  const touchTap = (entryId, triggerId) => {
+    ui.get(triggerId).onpointerdown({ pointerType: "touch" });
+    ui.get(entryId).onfocusin();
+    ui.get(triggerId).onclick({ detail: 1 });
+    return ui.get(triggerId).getAttribute("aria-expanded");
+  };
+  assert.deepEqual([
+    touchTap("attention-entry", "attention-trigger"),
+    touchTap("attention-entry", "attention-trigger"),
+    touchTap("tasks-entry", "tasks-trigger"),
+    touchTap("tasks-entry", "tasks-trigger"),
+  ], ["true", "false", "true", "false"]);
+  assert.equal(touchTap("attention-entry", "attention-trigger"), "true");
+  assert.equal(touchTap("tasks-entry", "tasks-trigger"), "true");
+  assert.equal(ui.get("attention-trigger").getAttribute("aria-expanded"), "false");
+
+  // Tapping outside closes the open entry.
+  for (const fn of docListeners.get("pointerdown") ?? []) fn({ target: ui.get("input") });
+  assert.equal(ui.get("tasks-entry").dataset.open, "false");
+  assert.equal(ui.get("attention-entry").dataset.open, "false");
+
+  // Keyboard focus opens and Escape closes globally even when focus is outside.
+  ui.get("tasks-entry").onfocusin();
+  assert.equal(ui.get("tasks-entry").dataset.open, "true");
+  for (const fn of docListeners.get("keydown") ?? []) fn({ key: "Escape", preventDefault() {} });
+  assert.equal(ui.get("tasks-entry").dataset.open, "false");
+});
+
+test("slow ignore_attention after leaving or switching to tasks never reopens attention or steals focus, and keeps errors visible", async () => {
+  let items = [
+    { id: "a1", title: "慢速事项一", progress: "处理中" },
+    { id: "a2", title: "慢速事项二", progress: "处理中" },
+  ];
+  let settleIgnore;
+  const ui = await page((op, args) => {
+    if (op === "attention_items") return items.slice();
+    if (op === "ignore_attention") {
+      return new Promise((resolve, reject) => { settleIgnore = { resolve, reject, args }; });
+    }
+    return [];
+  }, undefined, undefined, (elements, doc) => {
+    doc.activeElement = doc.body;
+    elements.get("attention-entry").parentNode = elements.get("taskbar");
+    elements.get("tasks-entry").parentNode = elements.get("taskbar");
+    elements.get("attention-trigger").parentNode = elements.get("attention-entry");
+    elements.get("tasks-trigger").parentNode = elements.get("tasks-entry");
+    elements.get("attention-panel").parentNode = elements.get("attention-entry");
+    elements.get("attention-list").parentNode = elements.get("attention-panel");
+    for (const el of elements.values()) {
+      el.focus = function () {
+        doc.activeElement = this;
+        if (this === elements.get("attention-trigger")) elements.get("attention-entry").onfocusin();
+      };
+      el.blur = function () {
+        if (doc.activeElement === this) doc.activeElement = doc.body;
+      };
+    }
+    const list = elements.get("attention-list");
+    const isConnected = (node) => {
+      for (let cur = node; cur; cur = cur.parentNode) if (cur === elements.get("taskbar")) return true;
+      return false;
+    };
+    list.replaceChildren = function (...nodes) {
+      for (const old of this.children) old.parentNode = null;
+      this.children = [];
+      this.textContent = "";
+      this.append(...nodes);
+      if (doc.activeElement && doc.activeElement !== doc.body && !isConnected(doc.activeElement)) {
+        doc.activeElement = doc.body;
+      }
+    };
+    const origCreate = doc.createElement;
+    doc.createElement = (tag) => {
+      const el = origCreate(tag);
+      el.focus = function () { doc.activeElement = this; };
+      el.blur = function () { if (doc.activeElement === this) doc.activeElement = doc.body; };
+      return el;
+    };
+  });
+
+  const ignoreButton = (index) => ui.get("attention-list").children[index].children[1];
+
+  // 1. Slow ignore succeeds after pointer leaves attention: stays closed and does not focus trigger.
+  ui.get("attention-entry").onpointerenter({ pointerType: "mouse" });
+  ignoreButton(0).focus();
+  const slowSuccessLeave = ignoreButton(0).onclick();
+  ui.get("attention-entry").onpointerleave({ pointerType: "mouse" });
+  assert.equal(ui.get("attention-entry").dataset.open, "false");
+  assert.equal(ui.document.activeElement, ui.document.body);
+  items = items.slice(1);
+  settleIgnore.resolve(null);
+  await slowSuccessLeave;
+  assert.equal(ui.get("attention-entry").dataset.open, "false");
+  assert.equal(ui.document.activeElement, ui.document.body);
+
+  // 2. Slow ignore fails after switching to tasks popover: keeps tasks open, does not steal focus, error stays visible.
+  ui.get("attention-entry").onpointerenter({ pointerType: "mouse" });
+  ignoreButton(0).focus();
+  const slowFailSwitch = ignoreButton(0).onclick();
+  ui.get("tasks-entry").onpointerenter({ pointerType: "mouse" });
+  assert.equal(ui.get("attention-entry").dataset.open, "false");
+  assert.equal(ui.get("tasks-entry").dataset.open, "true");
+  settleIgnore.reject(new Error("storage_unavailable: locked"));
+  await slowFailSwitch;
+  assert.equal(ui.get("attention-entry").dataset.open, "false");
+  assert.equal(ui.get("tasks-entry").dataset.open, "true");
+  assert.equal(ui.document.activeElement, ui.document.body);
+  assert.equal(ui.get("error").hidden, false);
+  assert.match(ui.get("error").textContent, /慢速事项二/);
+  assert.match(ui.get("error").textContent, /locked/);
+  assert.equal(ui.get("attention-feedback").hidden, false);
+  assert.match(ui.get("attention-feedback").textContent, /locked/);
+
+  // 3. Slow ignore of last item succeeds after switching to tasks popover: stays on tasks, never reopens attention.
+  ui.get("error").hidden = true;
+  ui.get("attention-entry").onpointerenter({ pointerType: "mouse" });
+  ignoreButton(0).focus();
+  const slowLastSwitch = ignoreButton(0).onclick();
+  ui.get("tasks-entry").onpointerenter({ pointerType: "mouse" });
+  items = [];
+  settleIgnore.resolve(null);
+  await slowLastSwitch;
+  assert.equal(ui.get("attention-entry").dataset.open, "false");
+  assert.equal(ui.get("tasks-entry").dataset.open, "true");
+  assert.equal(ui.document.activeElement, ui.document.body);
+  assert.equal(ui.get("attention-list").children[0].textContent, "暂无关注事项");
+});
+
+test("narrow viewport taskbar clearance sits outside #record-scroll and preserves empty conversation layout", async () => {
+  const css = await readFile(new URL("../ui/style.css", import.meta.url), "utf8");
+  assert.match(css, /@media \(max-width: 820px\) \{\s*#history-view \{ padding-top: 84px; \}\s*\}/);
+  assert.match(css, /#history-view \{ padding-top: 80px; \}/);
+  assert.match(css, /#conversation:has\(#records > \.empty-conversation\):not\(:has\(#pending-replies:not\(:empty\)\)\) #history-view \{[^}]*padding-top:\s*0/);
+  assert.doesNotMatch(css, /@media \(max-width: (?:820|740)px\)[^}]*#record-scroll \{ padding-top:/);
 });

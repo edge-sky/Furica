@@ -20,6 +20,29 @@
     <section id="conversation" aria-label="对话">
       <h2 id="title" class="sr-only">对话</h2>
       <p id="workspace-feedback" role="status"></p>
+      <aside id="taskbar" aria-label="任务栏">
+        <div id="attention-entry" class="taskbar-entry" data-open="false">
+          <button id="attention-trigger" class="taskbar-trigger" type="button" aria-label="Furica 可能关注的事" aria-expanded="false" aria-controls="attention-panel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12S5.6 5 12 5s10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></button>
+          <div id="attention-panel" class="taskbar-panel" role="region" aria-labelledby="attention-heading">
+            <section class="taskbar-sheet glass">
+              <h2 id="attention-heading">Furica 可能关注的事</h2>
+              <p id="attention-feedback" class="taskbar-feedback" role="alert" hidden></p>
+              <ul id="attention-list" class="taskbar-list"></ul>
+            </section>
+          </div>
+          <span id="attention-announcement" class="sr-only" role="status" aria-live="polite"></span>
+        </div>
+        <div id="tasks-entry" class="taskbar-entry" data-open="false">
+          <button id="tasks-trigger" class="taskbar-trigger" type="button" aria-label="后台任务" aria-expanded="false" aria-controls="tasks-panel"><svg id="tasks-spinner" class="taskbar-spin" viewBox="0 0 24 24" aria-hidden="true" hidden><circle cx="12" cy="12" r="8.5" opacity=".2"/><path d="M12 3.5a8.5 8.5 0 0 1 8.5 8.5"/></svg><svg id="tasks-idle" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h12M9 12h12M9 18h12M3 6h1M3 12h1M3 18h1"/></svg></button>
+          <div id="tasks-panel" class="taskbar-panel" role="region" aria-labelledby="tasks-heading">
+            <section class="taskbar-sheet glass">
+              <h2 id="tasks-heading">后台任务</h2>
+              <p id="tasks-feedback" class="taskbar-feedback" role="alert" hidden></p>
+              <ul id="tasks-list" class="taskbar-list"></ul>
+            </section>
+          </div>
+        </div>
+      </aside>
       <div id="history-view">
         <div id="record-scroll" tabindex="0" role="region" aria-labelledby="title">
           <div id="records"></div>

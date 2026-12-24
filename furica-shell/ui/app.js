@@ -3,6 +3,9 @@ import { $ } from "./infrastructure/dom.js";
 import { resetRecords, requestOlderRecords, updateLatestControl, refreshRecords } from "./application/history.js";
 import { appendReply, finishReply, clearReplies, hasGeneratingReply } from "./application/live-replies.js";
 import { refreshQuestions } from "./application/questions.js";
+import { initTaskbar, closeTaskbar } from "./application/taskbar.js";
+import { initAttention, refreshAttention, hasPendingAttentionIgnore, clearTransientAttentionFeedback } from "./application/attention.js";
+import { initBackgroundTasks, refreshBackgroundTasks, clearBackgroundTasksFeedback } from "./application/background-tasks.js";
 import { initConfiguration } from "./application/configuration.js";
 
 let health = {}, busy = false, sending = false;
@@ -67,13 +70,14 @@ async function action(fn) {
 
 function showSettings(open) {
   const returning = open === false && $("conversation").hidden;
+  if (open) closeTaskbar();
   $("configuration").hidden = !open;
   $("conversation").hidden = open;
   $("workspace").dataset.view = open ? "settings" : "conversation";
   $("settings").setAttribute("aria-pressed", String(open));
   // History reads are skipped while the conversation is hidden. Refresh only
   // after it is visible so the draft and the current scroll anchor remain.
-  if (returning) refresh().catch(fail);
+  if (returning) Promise.all([refresh(), refreshAttention(fail), refreshBackgroundTasks(fail)]).catch(fail);
 }
 
 async function refreshWorkspace() {
@@ -197,7 +201,7 @@ $("voice-pause").onkeyup = (event) => {
 };
 window.addEventListener("blur", releaseInput);
 document.addEventListener("visibilitychange", () => { if (document.hidden) releaseInput(); });
-$("refresh").onclick = () => action(() => refreshQuestions(fail));
+$("refresh").onclick = () => action(() => Promise.all([refreshQuestions(fail), refreshAttention(fail), refreshBackgroundTasks(fail)]));
 $("home").onclick = (event) => { event.preventDefault(); showSettings(false); return action(() => {}); };
 $("latest-record").onclick = () => {
   const list = $("record-scroll");
@@ -209,6 +213,15 @@ $("record-scroll").onscroll = () => {
   updateLatestControl();
   if (requestOlderRecords()) return refresh().catch(fail);
 };
+initTaskbar({
+  isBusy: (entryId) => entryId === "attention-entry" && hasPendingAttentionIgnore(),
+  onClose: (entryId) => {
+    if (entryId === "attention-entry") clearTransientAttentionFeedback();
+    if (entryId === "tasks-entry") clearBackgroundTasksFeedback();
+  },
+});
+initAttention(fail);
+initBackgroundTasks();
 initConfiguration(action, showSettings);
 
 (async () => {
@@ -228,11 +241,13 @@ initConfiguration(action, showSettings);
     if (payload.kind === "resync" || (payload.kind === "configuration_changed" && payload.applied)) clearReplies();
     if (payload.kind === "error") fail([payload.message, payload.code].filter(Boolean).join(" · ") || "操作失败，请重试。");
     if (["questions_changed", "resync", "configuration_changed"].includes(payload.kind)) refreshQuestions(fail).catch(fail);
+    if (["attention_changed", "resync", "configuration_changed"].includes(payload.kind)) refreshAttention(fail).catch(fail);
+    if (["background_tasks_changed", "resync", "configuration_changed"].includes(payload.kind)) refreshBackgroundTasks(fail).catch(fail);
     if (["resync", "storage", "configuration_changed", "voice_closed", "journal_changed", "output_interrupted"].includes(payload.kind)
         || (payload.kind === "task_state" && payload.state !== "Running")
         || (payload.kind === "transcript" && payload.message_id)) scheduleRefresh();
     controls();
   });
   resetRecords(); controls();
-  await Promise.all([refresh(), refreshQuestions(fail).catch(fail)]);
+  await Promise.all([refresh(), refreshQuestions(fail).catch(fail), refreshAttention(fail).catch(fail), refreshBackgroundTasks(fail).catch(fail)]);
 })().catch(fail);

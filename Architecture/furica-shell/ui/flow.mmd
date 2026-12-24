@@ -1,10 +1,10 @@
 %% 范围：Shell UI；只连接前端直接子模块。
 %% 上层：../flow.mmd
-%% 依据：furica-shell/ui/app.js; furica-shell/ui/application/configuration.js; furica-shell/ui/application/history.js; furica-shell/ui/application/questions.js; furica-shell/ui/infrastructure/orchestrator.js; furica-shell/ui/domain/configuration/provider-presets.js; furica-shell/ui/domain/configuration/acp-agents.js
+%% 依据：furica-shell/ui/app.js; furica-shell/ui/application/taskbar.js; furica-shell/ui/application/attention.js; furica-shell/ui/application/background-tasks.js; furica-shell/ui/application/configuration.js; furica-shell/ui/application/history.js; furica-shell/ui/application/questions.js; furica-shell/ui/infrastructure/orchestrator.js; furica-shell/ui/domain/configuration/provider-presets.js; furica-shell/ui/domain/configuration/acp-agents.js
 %% 下钻：app.mmd; application/flow.mmd
 flowchart LR
     app["app<br/>对话与设置协调"]
-    application["application<br/>设置、历史、回复与确认"]
+    application["application<br/>设置、历史、回复、确认与任务栏"]
     domain["domain<br/>供应商预设与 ACP 来源映射"]
     infrastructure["infrastructure<br/>IPC、DOM 与系统路径访问"]
     shell["外部：Shell 应用与平台边界"]:::external

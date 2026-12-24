@@ -90,6 +90,25 @@ impl ShellState {
                 .await
                 .map_err(orchestrator_error)
                 .map_err(Value::String),
+            "attention_items" => self
+                .orchestrator
+                .attention_items()
+                .await
+                .map_err(orchestrator_error)
+                .map_err(Value::String),
+            "background_tasks" => self
+                .orchestrator
+                .background_tasks()
+                .await
+                .map_err(orchestrator_error)
+                .map_err(Value::String),
+            "ignore_attention" => {
+                self.orchestrator
+                    .ignore_attention(id(&args, "id")?)
+                    .await
+                    .map_err(orchestrator_error)?;
+                Ok(Value::Null)
+            }
             "answer_question" => {
                 let answer = serde_json::from_value(args["answer"].clone())
                     .map_err(|_| "无效的 Agent 答复")?;
