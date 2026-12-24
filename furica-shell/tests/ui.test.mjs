@@ -433,7 +433,7 @@ test("history and streaming messages render markdown and hover time without the 
   assert.match(css, /\.message-meta \{[^}]*opacity:\s*0/);
   assert.match(css, /\.message:hover > \.message-meta \{[^}]*opacity:\s*1/);
   assert.doesNotMatch(css, /\.message:focus-within > \.message-meta/);
-  const gapAt = css.search(/\.message-body > :is\(p, ul, ol, blockquote, pre, hr\) \+ :is\(p, ul, ol, blockquote, pre, hr\) \{\s*margin-top:\s*0\.65em;\s*\}/);
+  const gapAt = css.search(/\.message-body > :is\(p, ul, ol, blockquote, pre, hr, \.message-table\) \+ :is\(p, ul, ol, blockquote, pre, hr, \.message-table\) \{\s*margin-top:\s*0\.65em;\s*\}/);
   assert.ok(gapAt > css.indexOf(".message-body :is(p, ul, ol, blockquote) { margin: 0; }"));
   assert.ok(gapAt > css.indexOf(".message-code {"));
   assert.equal(css.includes(".message-body > * + *"), false);
@@ -459,6 +459,68 @@ test("history and streaming messages render markdown and hover time without the 
   ui.emit({ ...stream, text: "迟到的片段" });
   assert.equal(nodesByTag(live.children[1], "STRONG")[0].textContent, "完成");
   assert.equal(ui.get("pending-replies").children.length, 0);
+});
+
+test("history tables render aligned columns and safe inline content between paragraphs", async () => {
+  const text = [
+    "结果如下", "| 名称 | 状态 | 数量 |", "| :--- | :---: | ---: |",
+    "| **甲** | [详情](https://example.com) | 12 |",
+    "| 乙\\|丙 | `a|b` | 3 |",
+    "| <img src=x> | [危险](javascript:alert(1)) | |", "以上为全部结果。",
+  ].join("\r\n");
+  const items = [{ role: "Assistant", content: { text } }];
+  const ui = await page(op => op === "messages" ? { items, total: 1 } : null);
+  await ui.refresh();
+  const body = ui.get("records").children[0].children[1];
+  assert.deepEqual(body.children.map(node => node.tagName), ["P", "DIV", "P"]);
+  const wrapper = body.children[1];
+  assert.equal(wrapper.className, "message-table");
+  assert.equal(wrapper.getAttribute("tabindex"), "0");
+  const css = await readFile(new URL("../ui/style.css", import.meta.url), "utf8");
+  assert.match(css, /\.message-table \{[^}]*overflow-x:\s*auto/);
+  assert.match(css, /\.message-table \{[^}]*white-space:\s*nowrap/);
+  const [table] = wrapper.children;
+  assert.equal(table.tagName, "TABLE");
+  assert.deepEqual(table.children.map(node => node.tagName), ["THEAD", "TBODY"]);
+  const headers = nodesByTag(table, "TH");
+  assert.deepEqual(headers.map(cell => cell.textContent), ["名称", "状态", "数量"]);
+  assert.deepEqual(headers.map(cell => cell.dataset.align), ["left", "center", "right"]);
+  const rows = table.children[1].children;
+  assert.equal(rows.length, 3);
+  assert.deepEqual(rows[0].children.map(cell => cell.dataset.align), ["left", "center", "right"]);
+  assert.equal(nodesByTag(table, "STRONG")[0].textContent, "甲");
+  assert.equal(nodesByTag(table, "CODE")[0].textContent, "a|b");
+  assert.deepEqual(nodesByTag(table, "A").map(link => link.textContent), ["详情"]);
+  assert.equal(rows[1].children[0].textContent, "乙|丙");
+  assert.equal(nodesByTag(table, "IMG").length, 0);
+  assert.deepEqual(rows[2].children.map(cell => cell.textContent), ["<img src=x>", "[危险](javascript:alert(1))", ""]);
+  assert.equal(items[0].content.text, text);
+});
+
+test("streaming tables without outer pipes appear once the delimiter matches the header", async () => {
+  const ui = await page(() => null);
+  const stream = { kind: "transcript", task_id: "table", user: false, final_chunk: false };
+  const start = "项目 | 进度 | 备注\n--- | --- |";
+  ui.emit({ ...stream, text: start });
+  const body = ui.get("pending-replies").children[0].children[1];
+  assert.equal(body.textContent, start);
+  ui.emit({ ...stream, text: " ---\n构建 | 完" });
+  assert.deepEqual(nodesByTag(body, "TD").map(cell => cell.textContent), ["构建", "完", ""]);
+  ui.emit({ ...stream, text: "成 | 正常 | 多余\n\n单独 | 一行" });
+  assert.deepEqual(nodesByTag(body, "TD").map(cell => cell.textContent), ["构建", "完成", "正常"]);
+  assert.equal(body.children.at(-1).textContent, "单独 | 一行");
+});
+
+test("invalid delimiters, ordinary pipes and fenced examples stay outside tables", async () => {
+  const example = "| 名称 | 值 |\n| --- | --- |\n| A | 1 |";
+  const texts = ["a | b\n--- | word", "a | b\n| --- |", "a | b\n---", "```md\n" + example + "\n```"];
+  const items = texts.map(text => ({ role: "User", content: { text } }));
+  const ui = await page(op => op === "messages" ? { items, total: items.length } : null);
+  await ui.refresh();
+  const records = ui.get("records");
+  assert.equal(nodesByTag(records, "TABLE").length, 0);
+  assert.equal(nodesByTag(records, "HR").length, 1);
+  assert.equal(nodesByTag(records, "CODE")[0].textContent, example);
 });
 
 test("an unclosed fence keeps its literal text until the closing fence", async () => {

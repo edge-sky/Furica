@@ -1,6 +1,8 @@
 import { textElement } from "../infrastructure/dom.js";
 
 const fencePattern = /^(`{3,}|~{3,})([^\r\n]*)(\r?\n|$)/gm;
+const headingPattern = /^(#{1,6})[ \t]+(.+?)\s*$/;
+const listItemPattern = /^(\s*)([-+*]|\d+[.)])[ \t]+(.*)$/;
 
 function safeUrl(value) {
   const url = value.trim();
@@ -39,6 +41,44 @@ function splitFences(text) {
   return parts;
 }
 
+function tableCells(line) {
+  if (!line?.includes("|")) return;
+  const row = line.trim();
+  const cells = [];
+  let start = 0;
+  for (let index = 0; index < row.length; index += 1) {
+    if (row[index] === "\\") { index += 1; continue; }
+    const code = readCode(row, index);
+    if (code) { index = code.next - 1; continue; }
+    if (row[index] !== "|") continue;
+    if (index > 0) cells.push(row.slice(start, index));
+    start = index + 1;
+  }
+  if (!start) return;
+  if (start < row.length) cells.push(row.slice(start));
+  return cells.map(cell => cell.trim().replaceAll("\\|", "|"));
+}
+
+function readTable(lines, index) {
+  const delimiters = tableCells(lines[index + 1]);
+  if (!delimiters?.length || !delimiters.every(cell => /^:?-+:?$/.test(cell))) return;
+  const header = tableCells(lines[index]);
+  if (header?.length !== delimiters.length) return;
+  const alignments = delimiters.map(cell => {
+    if (!cell.endsWith(":")) return "left";
+    return cell.startsWith(":") ? "center" : "right";
+  });
+  const rows = [];
+  for (let cursor = index + 2; cursor < lines.length; cursor += 1) {
+    const line = lines[cursor];
+    if (line.startsWith(">") || headingPattern.test(line) || listItemPattern.test(line)) break;
+    const cells = tableCells(line);
+    if (!cells) break;
+    rows.push(cells);
+  }
+  return { type: "table", header, alignments, rows };
+}
+
 function parseBlocks(text) {
   const lines = text.split(/\r?\n/);
   const blocks = [];
@@ -52,21 +92,21 @@ function parseBlocks(text) {
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
     if (!line.trim()) { flush(); continue; }
-    const heading = /^(#{1,6})[ \t]+(.+?)\s*$/.exec(line);
+    const heading = headingPattern.exec(line);
     if (heading) {
       flush();
       blocks.push({ type: "heading", level: heading[1].length, text: heading[2].trim() });
       continue;
     }
     if (/^ {0,3}([-*_])\1{2,}[ \t]*$/.test(line)) { flush(); blocks.push({ type: "rule" }); continue; }
-    const item = /^(\s*)([-+*]|\d+[.)])[ \t]+(.*)$/.exec(line);
+    const item = listItemPattern.exec(line);
     if (item) {
       flush();
       const ordered = /\d/.test(item[2]);
       const items = [item[3]];
       const start = ordered ? Number.parseInt(item[2], 10) : undefined;
       while (index + 1 < lines.length) {
-        const next = /^(\s*)([-+*]|\d+[.)])[ \t]+(.*)$/.exec(lines[index + 1]);
+        const next = listItemPattern.exec(lines[index + 1]);
         if (!next || /\d/.test(next[2]) !== ordered) break;
         index += 1;
         items.push(next[3]);
@@ -82,6 +122,13 @@ function parseBlocks(text) {
         quote.push(lines[index].replace(/^>\s?/, ""));
       }
       blocks.push({ type: "quote", text: quote.join("\n").trim() });
+      continue;
+    }
+    const table = readTable(lines, index);
+    if (table) {
+      flush();
+      blocks.push(table);
+      index += 1 + table.rows.length;
       continue;
     }
     paragraph.push(line);
@@ -226,7 +273,33 @@ function renderRich(tag, className, text) {
   return element;
 }
 
+function renderTable({ header, alignments, rows }) {
+  const wrapper = textElement("div", undefined, "message-table");
+  wrapper.setAttribute("tabindex", "0");
+  wrapper.setAttribute("role", "region");
+  wrapper.setAttribute("aria-label", "表格");
+  const table = document.createElement("table");
+  const head = document.createElement("thead");
+  const body = document.createElement("tbody");
+  const renderRow = (tag, cells) => {
+    const row = document.createElement("tr");
+    alignments.forEach((align, index) => {
+      const cell = renderRich(tag, "", cells[index] ?? "");
+      cell.dataset.align = align;
+      if (tag === "th") cell.setAttribute("scope", "col");
+      row.append(cell);
+    });
+    return row;
+  };
+  head.append(renderRow("th", header));
+  for (const cells of rows) body.append(renderRow("td", cells));
+  table.append(head, body);
+  wrapper.append(table);
+  return wrapper;
+}
+
 function renderBlock(block) {
+  if (block.type === "table") return renderTable(block);
   if (block.type === "code") {
     const pre = textElement("pre", undefined, "message-code");
     pre.setAttribute("tabindex", "0");
