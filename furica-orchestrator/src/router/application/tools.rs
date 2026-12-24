@@ -13,6 +13,8 @@ struct Start {
     agent_id: String,
     workspace_id: String,
     prompt: String,
+    #[serde(default)]
+    title: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,6 +38,8 @@ struct Reply {
 #[serde(deny_unknown_fields)]
 struct Subtask {
     prompt: String,
+    #[serde(default)]
+    title: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -48,7 +52,21 @@ fn arguments<T: DeserializeOwned>(value: Value) -> Result<T> {
 }
 
 fn definition(name: &str, description: &str, properties: Value) -> ToolDefinition {
-    let required: Vec<_> = properties.as_object().unwrap().keys().collect();
+    definition_with_optional(name, description, properties, &[])
+}
+
+fn definition_with_optional(
+    name: &str,
+    description: &str,
+    properties: Value,
+    optional: &[&str],
+) -> ToolDefinition {
+    let required: Vec<_> = properties
+        .as_object()
+        .unwrap()
+        .keys()
+        .filter(|key| !optional.contains(&key.as_str()))
+        .collect();
     ToolDefinition {
         name: name.to_owned(),
         description: Some(description.to_owned()),
@@ -65,14 +83,16 @@ impl Router {
         let mut tools = Vec::new();
         let uuid = json!({"type":"string","format":"uuid"});
         let text = json!({"type":"string","minLength":1,"maxLength":65536});
+        let title = json!({"type":"string","minLength":1,"maxLength":120,"description":"Short human-readable task title without secrets"});
         if !manager.agents().is_empty() {
             let candidates:Vec<_> = manager.agents().iter().map(|agent|json!({
                 "agent_id":agent.id,"description":agent.description,"workspaces":agent.workspaces.iter()
                     .map(|w|json!({"workspace_id":w.id,"description":w.description})).collect::<Vec<_>>()
             })).collect();
-            tools.push(definition("prepare_run",
-                &format!("Submit an ACP run. Its receipt includes run_id. Results arrive separately. Candidates: {}", json!(candidates)),
-                json!({"agent_id":text, "workspace_id":text,"prompt":text})));
+            tools.push(definition_with_optional("prepare_run",
+                &format!("Submit an ACP run. Provide a concise readable title when possible. Its receipt includes run_id. Results arrive separately. Candidates: {}", json!(candidates)),
+                json!({"agent_id":text, "workspace_id":text,"prompt":text,"title":title}),
+                &["title"]));
             for (name, description) in [
                 (
                     "get_execution_status",
@@ -100,7 +120,7 @@ impl Router {
         }
         if main {
             tools.extend(builtin::definitions());
-            tools.push(definition("create_subtask","Submit an independent background text task with the parent context. Results arrive separately. Subtasks cannot speak or create subtasks.",json!({"prompt":text})));
+            tools.push(definition_with_optional("create_subtask","Submit an independent background text task with the parent context. Provide a concise readable title when possible. Results arrive separately. Subtasks cannot speak or create subtasks.",json!({"prompt":text,"title":title}),&["title"]));
             if self.components.current().tts.is_some()
                 && self.delivery.lock().ok().is_some_and(|delivery| {
                     delivery
@@ -130,9 +150,10 @@ impl Router {
                     agent_id,
                     workspace_id,
                     prompt,
+                    title,
                 } = arguments(args)?;
                 let task = self
-                    .submit_acp(
+                    .submit_acp_with_title(
                         AcpOperation::Run {
                             request_key: format!("{parent}:{}", call.call_id),
                             agent_id,
@@ -141,6 +162,7 @@ impl Router {
                             tags: tags.clone(),
                         },
                         Purpose::Acp { parent },
+                        title,
                     )
                     .await?;
                 return Ok(json!({"accepted":true,"task_id":task.id,"run_id":task.id}));
@@ -187,7 +209,7 @@ impl Router {
                 return self.builtin(name, args).await;
             }
             "create_subtask" if answer.is_some() => {
-                let Subtask { prompt } = arguments(args)?;
+                let Subtask { prompt, title } = arguments(args)?;
                 if prompt.trim().is_empty() || prompt.len() > 65536 {
                     return Err(Error::new(
                         "invalid_tool",
@@ -197,6 +219,7 @@ impl Router {
                 self.create_subtask(
                     parent,
                     prompt,
+                    title,
                     super::events::complete_context(history.to_vec()),
                     tags.clone(),
                 )

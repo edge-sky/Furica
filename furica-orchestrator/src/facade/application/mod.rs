@@ -92,6 +92,11 @@ impl Orchestrator {
         self.router.task_page(offset, limit).await
     }
 
+    pub async fn background_tasks(&self) -> Result<Value> {
+        let tasks = self.router.background_tasks()?;
+        Ok(projection::background_tasks_view(&tasks))
+    }
+
     pub async fn agent_history(&self, id: Uuid) -> Result<Vec<Value>> {
         self.router.agent_history(id).await
     }

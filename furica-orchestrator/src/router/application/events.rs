@@ -66,6 +66,7 @@ impl Router {
         self: &Arc<Self>,
         parent: Uuid,
         prompt: String,
+        title: Option<String>,
         mut context: Vec<ModelMessage>,
         tags: TopicTags,
     ) -> Result<Uuid> {
@@ -81,12 +82,13 @@ impl Router {
                 .unwrap_or("")
         );
         let task = self
-            .submit_model_task(
+            .submit_model_task_with_title(
                 Purpose::Subtask { parent },
                 context,
                 Some(instructions),
                 Some((manager, tags)),
                 None,
+                title,
             )
             .await?;
         Ok(task.id)

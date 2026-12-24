@@ -73,6 +73,48 @@ impl Purpose {
     pub fn is_coprocessing(self) -> bool {
         matches!(self, Self::MemoryReview | Self::AttentionMaintenance)
     }
+
+    pub fn is_background(self) -> bool {
+        matches!(
+            self,
+            Self::Subtask { .. }
+                | Self::Acp { .. }
+                | Self::Query { .. }
+                | Self::MemoryReview
+                | Self::AttentionMaintenance
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BackgroundTask {
+    pub title: String,
+}
+
+const MAX_BACKGROUND_TITLE_CHARS: usize = 80;
+
+pub(super) fn background_task_title(
+    raw: Option<&str>,
+    secrets: &[String],
+    fallback: &str,
+) -> String {
+    let Some(raw) = raw else {
+        return fallback.to_owned();
+    };
+    let redacted = crate::configuration::application::items::redact_text(raw, secrets);
+    let collapsed: String = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() || collapsed == "[redacted]" {
+        return fallback.to_owned();
+    }
+    if collapsed.chars().count() > MAX_BACKGROUND_TITLE_CHARS {
+        let mut truncated: String = collapsed
+            .chars()
+            .take(MAX_BACKGROUND_TITLE_CHARS - 1)
+            .collect();
+        truncated.push('…');
+        return truncated;
+    }
+    collapsed
 }
 
 #[derive(Debug)]
@@ -161,5 +203,66 @@ pub(crate) fn public_result(snapshot: &furica_executor::tasks::TaskSnapshot) -> 
             json!({"speech_interrupted":true,"played_ms":played_ms})
         }
         _ => Value::Null,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn background_purpose_excludes_foreground_and_control_tasks() {
+        let parent = Uuid::new_v4();
+        let run_id = Uuid::new_v4();
+        for excluded in [
+            Purpose::Route,
+            Purpose::Main,
+            Purpose::Recognition,
+            Purpose::Speech,
+            Purpose::History,
+        ] {
+            assert!(!excluded.is_background(), "{excluded:?}");
+        }
+        for included in [
+            Purpose::Subtask { parent },
+            Purpose::Acp { parent },
+            Purpose::Query { parent, run_id },
+            Purpose::MemoryReview,
+            Purpose::AttentionMaintenance,
+        ] {
+            assert!(included.is_background(), "{included:?}");
+        }
+    }
+
+    #[test]
+    fn background_task_title_sanitizes_redacts_truncates_and_falls_back() {
+        let secrets = vec!["secret-api-token-12345".to_owned()];
+        assert_eq!(
+            background_task_title(Some("  整理\n今天的\t会议纪要  "), &secrets, "后台子任务"),
+            "整理 今天的 会议纪要"
+        );
+        assert_eq!(
+            background_task_title(None, &secrets, "后台子任务"),
+            "后台子任务"
+        );
+        assert_eq!(
+            background_task_title(Some("   \n\t "), &secrets, "Agent 执行任务"),
+            "Agent 执行任务"
+        );
+        assert_eq!(
+            background_task_title(Some("secret-api-token-12345"), &secrets, "后台子任务"),
+            "后台子任务"
+        );
+        let redacted = background_task_title(
+            Some("核对 secret-api-token-12345 日志"),
+            &secrets,
+            "后台子任务",
+        );
+        assert!(!redacted.contains("secret-api-token-12345"));
+        assert!(redacted.contains("核对"));
+        let long = "长".repeat(120);
+        let truncated = background_task_title(Some(&long), &secrets, "后台子任务");
+        assert_eq!(truncated.chars().count(), MAX_BACKGROUND_TITLE_CHARS);
+        assert!(truncated.ends_with('…'));
     }
 }

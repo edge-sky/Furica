@@ -321,3 +321,171 @@ async fn reading_unchanged_pages_never_triggers_a_refresh_notification() {
     ));
     host.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn background_tasks_projection_tracks_running_subtasks_beyond_first_history_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, _, mut turns) = fixture(dir.path(), false, 128).await;
+    let mut events = host.subscribe();
+
+    assert_eq!(host.background_tasks().await.unwrap(), json!([]));
+
+    // Foreground Main + Route must never appear as background tasks.
+    host.input("start background work".into()).await.unwrap();
+    let parent_id = primary(&host).await;
+    let first = next(&mut turns).await;
+    assert_eq!(host.background_tasks().await.unwrap(), json!([]));
+
+    // Submit one titled subtask and one untitled subtask (raw prompt must NOT become title).
+    first.send(vec![
+        ModelEvent::ToolStart {
+            index: 0,
+            call_id: "c1".into(),
+            name: "create_subtask".into(),
+        },
+        ModelEvent::ToolArgumentsDelta {
+            index: 0,
+            json: json!({
+                "prompt": "SECRET_RAW_PROMPT_SHOULD_NEVER_SHOW_1",
+                "title": "整理今天的会议纪要"
+            })
+            .to_string(),
+        },
+        ModelEvent::ContentEnd { index: 0 },
+        ModelEvent::ToolStart {
+            index: 1,
+            call_id: "c2".into(),
+            name: "create_subtask".into(),
+        },
+        ModelEvent::ToolArgumentsDelta {
+            index: 1,
+            json: json!({
+                "prompt": "SECRET_RAW_PROMPT_SHOULD_NEVER_SHOW_2"
+            })
+            .to_string(),
+        },
+        ModelEvent::ContentEnd { index: 1 },
+        ModelEvent::Finished {
+            reason: FinishReason::ToolCalls,
+            usage: None,
+            continuation: None,
+        },
+    ]);
+
+    let mut sub_turns = Vec::new();
+    let mut parent_follow = None;
+    for _ in 0..3 {
+        let turn = next(&mut turns).await;
+        if turn
+            .request
+            .instructions
+            .as_deref()
+            .is_some_and(|i| i.contains("background subtask"))
+        {
+            sub_turns.push(turn);
+        } else {
+            parent_follow = Some(turn);
+        }
+    }
+    parent_follow.unwrap().answer("已派发后台任务");
+    terminal(&host, parent_id).await;
+
+    event(&mut events, "background_tasks_changed").await;
+    let running = host.background_tasks().await.unwrap();
+    assert_eq!(
+        running,
+        json!([
+            {"title": "整理今天的会议纪要"},
+            {"title": "后台子任务"}
+        ])
+    );
+    let serialized = running.to_string();
+    assert!(!serialized.contains("SECRET_RAW_PROMPT"));
+    assert!(!serialized.contains("task_id"));
+
+    // Push >50 newer tasks into task_runs so the running subtasks fall off history page 1.
+    // Also verify memory_review coprocessing appears as a background task while running.
+    let mut saw_memory_review = false;
+    for index in 0..26 {
+        host.input(format!("foreground turn {index}")).await.unwrap();
+        let task = primary(&host).await;
+        loop {
+            let turn = next(&mut turns).await;
+            if turn.request.instructions.as_deref() == Some("business") {
+                turn.answer("reply");
+                break;
+            }
+            let live = host.background_tasks().await.unwrap();
+            if live
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["title"] == "整理长期记忆")
+            {
+                saw_memory_review = true;
+            }
+            turn.answer(r#"{"memories":[],"skills":[]}"#);
+        }
+        terminal(&host, task).await;
+    }
+    // Drain any final triggered coprocessing turn before asserting only the two subtasks remain.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    while let Ok(turn) = turns.try_recv() {
+        if turn.request.instructions.as_deref() != Some("business") {
+            let live = host.background_tasks().await.unwrap();
+            if live
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["title"] == "整理长期记忆")
+            {
+                saw_memory_review = true;
+            }
+            turn.answer(r#"{"memories":[],"skills":[]}"#);
+        }
+    }
+    assert!(saw_memory_review, "memory_review coprocessing should appear in background_tasks while running");
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if host.background_tasks().await.unwrap()
+                == json!([
+                    {"title": "整理今天的会议纪要"},
+                    {"title": "后台子任务"}
+                ])
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let page1 = host.task_page(0, 50).await.unwrap();
+    assert_eq!(page1.as_array().unwrap().len(), 50);
+    assert!(
+        !page1
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["purpose"] == "subtask"),
+        "subtasks should be older than history page 1"
+    );
+
+    // Finish both subtasks and verify they disappear immediately and emit background_tasks_changed.
+    let mut events = host.subscribe();
+    for sub in sub_turns {
+        sub.answer("subtask done");
+    }
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if host.background_tasks().await.unwrap() == json!([]) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    event(&mut events, "background_tasks_changed").await;
+    host.shutdown().await.unwrap();
+}

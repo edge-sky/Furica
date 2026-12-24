@@ -15,12 +15,22 @@ impl Router {
         operation: AcpOperation,
         purpose: Purpose,
     ) -> Result<super::tasks::Submission> {
+        self.submit_acp_with_title(operation, purpose, None).await
+    }
+
+    pub(in crate::router) async fn submit_acp_with_title(
+        self: &Arc<Self>,
+        operation: AcpOperation,
+        purpose: Purpose,
+        title: Option<String>,
+    ) -> Result<super::tasks::Submission> {
         let manager = self.main_context().await?;
         let request = TaskRequest::Acp {
             conversation: manager,
             operation,
         };
-        self.submit_routed_task(request, purpose).await
+        self.submit_routed_task_with_title(request, purpose, title)
+            .await
     }
 
     pub(super) fn acp_update(

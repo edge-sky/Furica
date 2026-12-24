@@ -554,3 +554,63 @@ async fn concurrent_runs_with_the_same_question_id_are_answered_independently() 
     assert_eq!(agent.answers.lock().unwrap().len(), 2);
     host.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn acp_runs_appear_in_background_tasks_with_safe_titles_and_clear_on_completion() {
+    let dir = tempfile::tempdir().unwrap();
+    let Session {
+        host,
+        agent,
+        mut turns,
+        mut events,
+        run,
+        ..
+    } = start(dir.path(), true).await;
+
+    // The initial run omitted `title`, so it uses the clean fallback rather than the raw prompt.
+    let initial = host.background_tasks().await.unwrap();
+    assert_eq!(initial, json!([{"title": "Agent 执行任务"}]));
+    assert!(!initial.to_string().contains("private input"));
+    assert!(!initial.to_string().contains(&run.to_string()));
+
+    // A second ACP run with an explicit title displays that title without leaking its prompt or ID.
+    host.input("second titled run".into()).await.unwrap();
+    let parent = primary(&host).await;
+    next(&mut turns).await.send(support::tool(
+        "prepare_run",
+        "titled",
+        json!({
+            "prompt": "private input",
+            "title": "检查语音输入的测试日志"
+        }),
+    ));
+    let turn = next(&mut turns).await;
+    let second: Uuid = serde_json::from_value(receipt(&turn, "titled")["run_id"].clone()).unwrap();
+    turn.answer("已提交第二个 Agent 任务");
+    terminal(&host, parent).await;
+
+    let both = host.background_tasks().await.unwrap();
+    assert_eq!(
+        both,
+        json!([
+            {"title": "Agent 执行任务"},
+            {"title": "检查语音输入的测试日志"}
+        ])
+    );
+    assert!(!both.to_string().contains("private input"));
+    assert!(!both.to_string().contains(&second.to_string()));
+
+    // Complete both runs and confirm background_tasks empties and notifies listeners.
+    agent.ask.notify_waiters();
+    event(&mut events, "questions_changed").await;
+    event(&mut events, "questions_changed").await;
+    for target in [run, second] {
+        host.answer_question(target, agent.question_id, Answer::Cancel)
+            .await
+            .unwrap();
+        terminal(&host, target).await;
+    }
+    event(&mut events, "background_tasks_changed").await;
+    assert_eq!(host.background_tasks().await.unwrap(), json!([]));
+    host.shutdown().await.unwrap();
+}

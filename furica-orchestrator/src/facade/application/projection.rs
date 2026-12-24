@@ -10,6 +10,16 @@ pub fn task_view(id: Uuid, snapshot: &TaskSnapshot) -> Value {
     json!({"task_id":id,"state":snapshot.state,"result":result,"error":snapshot.error})
 }
 
+/// Project currently running background tasks as readable titles only.
+pub(crate) fn background_tasks_view(tasks: &[crate::router::BackgroundTask]) -> Value {
+    Value::Array(
+        tasks
+            .iter()
+            .map(|task| json!({"title": task.title}))
+            .collect(),
+    )
+}
+
 pub fn message_view(message: &Message) -> Value {
     use furica_executor::text_model::ModelMessage;
     let role = message.role;

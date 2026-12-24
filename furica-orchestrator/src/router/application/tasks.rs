@@ -324,10 +324,23 @@ impl Router {
     pub(super) async fn submit_model_task(
         self: &Arc<Self>,
         purpose: Purpose,
+        messages: Vec<ModelMessage>,
+        instructions: Option<String>,
+        conversation: Option<(Conversation, TopicTags)>,
+        input: Option<Uuid>,
+    ) -> Result<Submission> {
+        self.submit_model_task_with_title(purpose, messages, instructions, conversation, input, None)
+            .await
+    }
+
+    pub(super) async fn submit_model_task_with_title(
+        self: &Arc<Self>,
+        purpose: Purpose,
         mut messages: Vec<ModelMessage>,
         instructions: Option<String>,
         conversation: Option<(Conversation, TopicTags)>,
         input: Option<Uuid>,
+        title: Option<String>,
     ) -> Result<Submission> {
         let state = self.state.lock().await;
         self.usable(&state)?;
@@ -404,6 +417,7 @@ impl Router {
                 output.clone(),
                 task_id,
                 input,
+                title,
             )
             .await?;
         if let Some(output) = output {
@@ -416,6 +430,16 @@ impl Router {
         self: &Arc<Self>,
         request: TaskRequest,
         purpose: Purpose,
+    ) -> Result<Submission> {
+        self.submit_routed_task_with_title(request, purpose, None)
+            .await
+    }
+
+    pub(in crate::router) async fn submit_routed_task_with_title(
+        self: &Arc<Self>,
+        request: TaskRequest,
+        purpose: Purpose,
+        title: Option<String>,
     ) -> Result<Submission> {
         let state = self.state.lock().await;
         self.usable(&state)?;
@@ -439,10 +463,12 @@ impl Router {
             None,
             Arc::new(std::sync::OnceLock::new()),
             None,
+            title,
         )
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn submit_routed_task_locked(
         self: &Arc<Self>,
         request: TaskRequest,
@@ -451,7 +477,36 @@ impl Router {
         output: Option<Arc<super::output::AnswerOutput>>,
         task_id: Arc<std::sync::OnceLock<Uuid>>,
         input: Option<Uuid>,
+        title: Option<String>,
     ) -> Result<Submission> {
+        let background_title = purpose.is_background().then(|| {
+            let fallback = match (purpose, &request) {
+                (Purpose::Subtask { .. }, _) => "后台子任务",
+                (Purpose::Acp { .. }, _) => "Agent 执行任务",
+                (
+                    Purpose::Query { .. },
+                    TaskRequest::Acp {
+                        operation: furica_executor::tasks::AcpOperation::Status { .. },
+                        ..
+                    },
+                ) => "查询 Agent 执行状态",
+                (
+                    Purpose::Query { .. },
+                    TaskRequest::Acp {
+                        operation: furica_executor::tasks::AcpOperation::PublicHistory { .. },
+                        ..
+                    },
+                ) => "获取 Agent 执行结果",
+                (Purpose::Query { .. }, _) => "查询 Agent 任务",
+                (Purpose::MemoryReview, _) => "整理长期记忆",
+                (Purpose::AttentionMaintenance, _) => "整理关注事项",
+                _ => "后台任务",
+            };
+            let secrets = crate::configuration::application::items::secret_values(
+                &self.components.current().config,
+            );
+            background_task_title(title.as_deref(), &secrets, fallback)
+        });
         let (manager, tags) = conversation.unzip();
         let speech = match &request {
             TaskRequest::Synthesize { text, .. } => Some((
@@ -518,11 +573,55 @@ impl Router {
             .map_err(|_| Error::conflict())?;
         associations.retain(|id, _| self.routing.scheduler.subscribe(*id).is_ok());
         associations.insert(id, purpose);
+        drop(associations);
+        if let Some(title) = background_title {
+            let changed = {
+                let mut tasks = self
+                    .routing
+                    .background_tasks
+                    .lock()
+                    .map_err(|_| Error::conflict())?;
+                let before = tasks.len();
+                tasks.retain(|task_id, _| {
+                    self.routing
+                        .scheduler
+                        .query(*task_id)
+                        .is_ok_and(|snapshot| !snapshot.state.is_terminal())
+                });
+                let pruned = tasks.len() != before;
+                let inserted = if self
+                    .routing
+                    .scheduler
+                    .query(id)
+                    .is_ok_and(|snapshot| !snapshot.state.is_terminal())
+                    && !tasks.contains_key(&id)
+                {
+                    let order = self
+                        .routing
+                        .background_task_order
+                        .fetch_add(1, Ordering::Relaxed);
+                    tasks.insert(id, BackgroundTaskRecord { order, title });
+                    true
+                } else {
+                    false
+                };
+                pruned || inserted
+            };
+            if changed {
+                self.emit(json!({"kind": "background_tasks_changed"}));
+            }
+        }
         Ok(Submission { id, done })
     }
 
     // Only the scheduler's committed terminal state may advance a conversation.
     fn settled(self: &Arc<Self>, task: &Callback, id: Uuid, snapshot: &TaskSnapshot) {
+        if task.purpose.is_background() {
+            if let Ok(mut tasks) = self.routing.background_tasks.lock() {
+                tasks.remove(&id);
+            }
+            self.emit(json!({"kind": "background_tasks_changed"}));
+        }
         let cancelled = task.cancelled.clone();
         let router = self.clone();
         match task.purpose {
@@ -618,6 +717,28 @@ impl Router {
         self.database(move |store| store.task_page(offset, limit))
             .await
     }
+    pub(crate) fn background_tasks(&self) -> Result<Vec<BackgroundTask>> {
+        let mut tasks = self
+            .routing
+            .background_tasks
+            .lock()
+            .map_err(|_| Error::conflict())?;
+        tasks.retain(|id, _| {
+            self.routing
+                .scheduler
+                .query(*id)
+                .is_ok_and(|snapshot| !snapshot.state.is_terminal())
+        });
+        let mut active: Vec<(u64, String)> = tasks
+            .values()
+            .map(|record| (record.order, record.title.clone()))
+            .collect();
+        active.sort_by_key(|(order, _)| *order);
+        Ok(active
+            .into_iter()
+            .map(|(_, title)| BackgroundTask { title })
+            .collect())
+    }
     pub fn cancel_task(&self, id: Uuid) -> Result<()> {
         self.routing.scheduler.cancel(id).map_err(Into::into)
     }
@@ -671,6 +792,19 @@ impl Router {
             .lock()
             .map_err(|_| Error::conflict())?
             .clear();
+        let had_background = {
+            let mut tasks = self
+                .routing
+                .background_tasks
+                .lock()
+                .map_err(|_| Error::conflict())?;
+            let had = !tasks.is_empty();
+            tasks.clear();
+            had
+        };
+        if had_background {
+            self.emit(json!({"kind": "background_tasks_changed"}));
+        }
         let main = self.routing.main.lock().await.take();
         if let Some(MainContext {
             manager,
@@ -717,6 +851,7 @@ impl Router {
             None,
             Some(answer),
             Arc::new(std::sync::OnceLock::new()),
+            None,
             None,
         )
         .await

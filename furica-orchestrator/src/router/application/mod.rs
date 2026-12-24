@@ -21,7 +21,12 @@ mod voice;
 use super::domain::*;
 use super::*;
 use furica_executor::tasks::TaskScheduler;
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::atomic::AtomicU64};
+
+pub(super) struct BackgroundTaskRecord {
+    pub order: u64,
+    pub title: String,
+}
 
 pub(super) struct Routing {
     pub questions: StdMutex<HashMap<(Uuid, Uuid), PendingQuestion>>,
@@ -39,6 +44,8 @@ pub(super) struct Routing {
     pub routing_slot: Mutex<()>,
     pub main: Mutex<Option<MainContext>>,
     pub associations: StdMutex<HashMap<Uuid, Purpose>>,
+    pub background_tasks: StdMutex<HashMap<Uuid, BackgroundTaskRecord>>,
+    pub background_task_order: AtomicU64,
 }
 pub(super) struct MainContext {
     pub manager: Conversation,
@@ -67,6 +74,8 @@ impl Routing {
             routing_slot: Mutex::new(()),
             main: Mutex::new(None),
             associations: StdMutex::new(HashMap::new()),
+            background_tasks: StdMutex::new(HashMap::new()),
+            background_task_order: AtomicU64::new(0),
         })
     }
 }
